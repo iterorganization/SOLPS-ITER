@@ -37,17 +37,24 @@ echo The full SOLPS-ITER manual can be found in \$SOLPSTOP/doc/solps/solps.pdf
 echo The Eirene manual can be found in \$SOLPSTOP/modules/Eirene/Manual/eirene.pdf
 echo or online at http://www.eirene.de/
 
-export LAST_COMMAND=`echo $_`
+# Locate this file to derive SOLPSTOP.
+SETUP_FILE=""
+if [ -n "$BASH_VERSION" ]; then
+  SETUP_FILE=${BASH_SOURCE[0]}
+else
+  case "$KSH_VERSION" in
+    *93*) eval 'SETUP_FILE=${.sh.file}' ;;
+  esac
+fi
 if [ "$SOLPSTOP_FORCE" != "" ]; then
-  setenv SOLPSTOP $SOLPSTOP_FORCE
-elif [ "$LAST_COMMAND" = "" ]; then
-  export SETUP_FILE=`echo ${LAST_COMMAND} | cut -d " " -f 2`
-  export REAL_FILE=`eval echo ${SETUP_FILE}`
-  export REAL_PATH=`dirname ${REAL_FILE}`
-  export SOLPSTOP=`cd ${REAL_PATH}; pwd -L`
+  export SOLPSTOP=$SOLPSTOP_FORCE
+elif [ -n "$SETUP_FILE" ] && [ -f "$SETUP_FILE" ]; then
+  export SOLPSTOP=`cd "$(dirname "$SETUP_FILE")"; pwd -L`
 else
   export SOLPSTOP=$PWD
 fi
+unset SETUP_FILE
+
 # Preserve a site/user value for central run directories; otherwise use the
 # traditional runs directory under SOLPSTOP.
 [ -z "$SOLPSWORK" ] && export SOLPSWORK=${SOLPSTOP}/runs
