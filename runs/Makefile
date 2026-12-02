@@ -289,7 +289,7 @@ else
 endif
 	-[ -s b2mn.exe.dir/b2faveri ] && mv b2mn.exe.dir/b2faveri . || ( [ -e b2mn.exe.dir/b2faveri ] && rm b2mn.exe.dir/b2faveri || echo > /dev/null )
 ifdef NCDIR
-	-cd b2mn.exe.dir ; rm .netcdf4 >& /dev/null
+	-cd b2mn.exe.dir ; rm -f .netcdf4
 endif
 	-cd b2mn.exe.dir ; rm -f $(notdir $^) .quit >& /dev/null
 ifndef STAND_ALONE
@@ -390,7 +390,7 @@ endif
 	-[ -s b2mn.exe.dir/b2faveri ] && mv b2mn.exe.dir/b2faveri . || ( [ -e b2mn.exe.dir/b2faveri ] && rm b2mn.exe.dir/b2faveri || echo > /dev/null )
 	-cd b2mn.exe.dir ; rm -f $(notdir $^) .quit >& /dev/null
 ifdef NCDIR
-	-cd b2mn.exe.dir ; rm .netcdf4 >& /dev/null
+	-cd b2mn.exe.dir ; rm -f .netcdf4
 endif
 ifndef STAND_ALONE
 	-[ -s b2mn.exe.dir/${fort_lc}10 ] && mv b2mn.exe.dir/${fort_lc}10 . || ( [ -e b2mn.exe.dir/${fort_lc}10 ] && rm b2mn.exe.dir/${fort_lc}10 || echo > /dev/null )
@@ -531,13 +531,13 @@ $(target_ts) : b2fparam b2fgmtry b2fstate b2fplasma
 	cd b2ts.exe.dir ; ${TIME} ${B2OBJ}/b2ts.exe ${RUN_OPTIONS} ; mv $(target_ts) b2fstate .. ; rm -f $(notdir $^) .quit >& /dev/null
 	-rmdir b2ts.exe.dir
 
-$(target_ye) : b2favere
+$(target_ye) : b2favere $(wildcard b2batch.nc b2time.nc)
 	rm -rf b2ye.exe.dir >& /dev/null ; mkdir b2ye.exe.dir
 	-[ -e b2favere ] && cp b2favere b2ye.exe.dir || echo > /dev/null
 	-[ -e b2batch.nc ] && cp b2batch.nc b2ye.exe.dir || echo > /dev/null
 	-[ -e b2time.nc ] && cp b2time.nc b2ye.exe.dir || echo > /dev/null
 	echo "B2OBJ=" ${B2OBJ}
-	cd b2ye.exe.dir ; ${TIME} ${B2OBJ}/b2ye.exe ${RUN_OPTIONS} ; mv b2ye.prt .. ; rm b2favere b2batch.nc b2time.nc
+	cd b2ye.exe.dir ; ${TIME} ${B2OBJ}/b2ye.exe ${RUN_OPTIONS} && mv b2ye.prt .. && rm -f b2favere b2batch.nc b2time.nc
 	-rmdir b2ye.exe.dir
 
 $(target_yg) : b2yg.dat b2fgmtry
