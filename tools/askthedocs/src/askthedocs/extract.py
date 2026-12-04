@@ -1,20 +1,20 @@
-"""Corpus extraction PDFs, TeX, RST/LOG/HTML).
+"""Corpus extraction for PDFs, TeX, reST, LOG, and HTML.
 
 ``extract_pdf`` turns one PDF into citation-ready chunks: per page,
 pypdf text is split into paragraphs and each paragraph becomes a chunk
 carrying page-level provenance.  PDFs have no section structure worth
-guessing at, so ``section`` is None for this extractor fills
-it for TeX from the real heading tree).
+guessing at, so ``section`` is None for PDFs (``extract_tex`` fills it
+for TeX from the real heading tree).
 
 Paragraph model: pypdf joins text lines with ``\\n`` and renders
 inter-paragraph gaps as whitespace-only lines (measured on the real
 corpus: ``"...2017 \\n \\nThis is..."``), so a paragraph is a maximal
 run of non-blank lines.  Extraction is whole-file: any page raising
 means pypdf is not viable for the source and NO chunks are returned
-(partial extractability is not viability — same rule the probe
+(partial extractability is not viability, the same rule the probe
 applies when classifying text_status).
 
-``extract_tex``: EIRENE manual + solps.tex) splits on the
+``extract_tex`` (EIRENE manual and solps.tex) splits on the
 \\chapter/\\section/\\subsection tree, strips macros, and flattens math
 to readable text.  The section carried by every chunk is the " > "
 joined path from chapter down to subsection, so a citation names the
@@ -40,7 +40,7 @@ import re
 import warnings
 from pathlib import Path
 
-from askthedocs import store
+from askthedocs import pdffonts, store
 from askthedocs.store import Chunk
 
 
@@ -78,8 +78,9 @@ def paragraphs(text: str) -> list[str]:
 
 
 def extract_pdf_pages(path: Path,
-                      on_page=None) -> tuple[list[tuple[int, str]],
-                                             int | None, int, str | None]:
+                      on_page=None,
+                      font_tables=None) -> tuple[list[tuple[int, str]],
+                                                 int | None, int, str | None]:
     """Extract every page's text once: -> (page texts, pages, chars,
     error), the SAME numbers the richness classification records.
 
@@ -87,6 +88,11 @@ def extract_pdf_pages(path: Path,
     AFTER each page's text is out (a page counts when it is
     finished, not when it starts - the display bar must never claim
     work that is still running).
+
+    *font_tables*, when given, is the document's table of letters for
+    the fonts the library cannot read by itself
+    (``pdffonts.tables_for``): it is given to the library before each
+    page is read.
 
     An error on ANY page marks the whole file (the pre-merge probe
     semantics): partial page texts still return, callers classify
@@ -102,8 +108,10 @@ def extract_pdf_pages(path: Path,
             return [], None, 0, f"{type(exc).__name__}: {exc}"[:200]
         texts: list[tuple[int, str]] = []
         chars = 0
+        treated: set[int] = set()
         for number, page in enumerate(page_objects, start=1):
             try:
+                pdffonts.repair_page(page, font_tables, treated)
                 text = page.extract_text() or ""
             except Exception as exc:
                 return texts, len(page_objects), chars, \
@@ -142,11 +150,15 @@ def extract_pdf(repo: str, rel: str, path: Path, cluster: str,
     indexing display's per-document bar ticks from it.
 
     Raises ExtractionError if any page fails — callers report the
-    source as failed rather than storing partial text.
+    source as failed rather than storing partial text.  The document's
+    table of letters for fonts the library cannot read
+    (``pdffonts.tables_for``) is given to the library first.
     """
     from pypdf import PdfReader
 
     source = f"{repo}/{rel}"
+    tables = pdffonts.tables_for(repo, rel)
+    treated: set[int] = set()
     chunks: list[Chunk] = []
     with _silenced_pypdf():
         try:
@@ -158,6 +170,7 @@ def extract_pdf(repo: str, rel: str, path: Path, cluster: str,
         extracted: list[tuple[int, list[str]]] = []
         for number, page in enumerate(pages, start=1):
             try:
+                pdffonts.repair_page(page, tables, treated)
                 text = page.extract_text() or ""
             except Exception as exc:
                 raise ExtractionError(
@@ -219,14 +232,16 @@ DROP_NAME_MACROS = frozenset({
     "lstinline", "verb", "par", "indent",
 })
 # macros unwrapped to their FIRST braced argument (formatting wrappers,
-# acronyms, units; \texorpdfstring keeps the TeX-side title)
+# acronyms, units); \texorpdfstring is handled separately so its second
+# PDF-bookmark argument is dropped rather than left behind.
 UNWRAP_MACROS = (
     "textbf", "textit", "texttt", "emph", "underline", "textrm", "textsf",
     "textsc", "text", "mathrm", "mathbf", "mathit", "mathsf", "mathtt",
     "mbox", "ensuremath", "ac", "acs", "acl", "acf", "acp", "si", "SI",
-    "caption", "footnote", "ordinalnum", "url", "texorpdfstring",
+    "caption", "footnote", "ordinalnum", "url",
     "textsuperscript", "textsubscript",
 )
+_TEXORPDFSTRING_RE = re.compile(r"\\texorpdfstring\s*\{")
 _UNWRAP_RE = re.compile(
     r"\\(?:" + "|".join(UNWRAP_MACROS) + r")\s*\{([^{}]*)\}")
 # accent constructs (J\"ulich etc.): accent mark dropped, letter kept
@@ -255,6 +270,35 @@ def strip_comments(line: str) -> str:
     return line[:cut]
 
 
+def _strip_texorpdfstring(text: str) -> str:
+    """Replace ``\\texorpdfstring{A}{B}`` with ``A``, dropping ``{B}``."""
+    out: list[str] = []
+    pos = 0
+    while (m := _TEXORPDFSTRING_RE.search(text, pos)) is not None:
+        out.append(text[pos:m.start()])
+        try:
+            first, after_first = _read_braced(text, m.end() - 1)
+        except ExtractionError:
+            out.append(text[m.start():m.end()])
+            pos = m.end()
+            continue
+        ws = after_first
+        while ws < len(text) and text[ws].isspace():
+            ws += 1
+        if ws < len(text) and text[ws] == "{":
+            try:
+                _second, after_second = _read_braced(text, ws)
+                out.append(f" {first} ")
+                pos = after_second
+                continue
+            except ExtractionError:
+                pass
+        out.append(f" {first} ")
+        pos = after_first
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def clean_tex(text: str) -> str:
     """Flatten TeX body text to readable plain text.
 
@@ -262,9 +306,10 @@ def clean_tex(text: str) -> str:
     survives) except the DROP_ARG metadata macros, which vanish with
     their argument; argumentless macro names survive as words except
     the layout-noise list; math delimiters, braces, and ``~`` vanish.
-    Unknown constructs degrade to their name/text — readable text, not
+    Unknown constructs degrade to their name/text: readable text, not
     semantic math rendering, is the contract.
     """
+    text = _strip_texorpdfstring(text)
     for _ in range(10):  # loop: successive args (\cite{a}\cite{b})
         stripped = _DROP_ARG_RE.sub(" ", text)
         if stripped == text:
@@ -375,7 +420,7 @@ _ROW_MAX_WIDTH = 120
 
 
 def table_rows(block: str) -> list[str] | None:
-    """Per-row texts for a verbatim block that is a data table).
+    """Per-row texts for a verbatim block that is a data table.
 
     A block is a data table when EVERY non-blank line is a row (label
     token + numeric-leading values, at most 120 columns).  Then each
@@ -409,10 +454,13 @@ def _read_body(path: Path) -> tuple[str, list[str]]:
     raw_blocks: list[str] = []
     block: list[str] | None = None
     end_re: re.Pattern[str] | None = None
-    in_document = "\\begin{document}" not in raw
-    for line in raw.splitlines():
+    raw_lines = raw.splitlines()
+    in_document = not any(
+        "\\begin{document}" in strip_comments(ln) for ln in raw_lines
+    )
+    for line in raw_lines:
         if not in_document:
-            if "\\begin{document}" in line:
+            if "\\begin{document}" in strip_comments(line):
                 in_document = True
             continue
         if block is not None:
@@ -435,13 +483,13 @@ def _read_body(path: Path) -> tuple[str, list[str]]:
 
 
 def extract_tex(repo: str, rel: str, path: Path, cluster: str) -> list[Chunk]:
-    """Extract one structured TeX source into sectioned chunks).
+    """Extract one structured TeX source into sectioned chunks.
 
     page is None (TeX carries section provenance instead); the chunk-ID
     para-index is a per-file running counter, so IDs are unique and
     rebuild-stable by construction.  Verbatim blocks become their own
     chunks, byte-faithful to the source: data tables split one chunk
-    per row), listings split on blank lines).
+    per row, and listings split on blank lines.
     """
     source = f"{repo}/{rel}"
     body, raw_blocks = _read_body(path)
@@ -453,7 +501,7 @@ def extract_tex(repo: str, rel: str, path: Path, cluster: str) -> list[Chunk]:
         for index, piece in enumerate(pieces):
             if index % 2:  # raw block: no macro flattening, ever
                 raw = raw_blocks[int(piece)]
-                # data tables: one chunk per row); listings keep
+                # data tables: one chunk per row; listings keep
                 # blank-line paragraphs
                 paras = table_rows(raw) or paragraphs(raw)
             else:
@@ -515,7 +563,7 @@ def _adornment(line: str) -> tuple[str, int] | None:
 
 
 def rst_segments(text: str) -> list[tuple[str | None, str]]:
-    """Split reST into (section_path, text) segments).
+    """Split reST into (section_path, text) segments.
 
     A heading is a title line plus an underline at least as long, or
     the overlined form (adornment / title / adornment, both >= title).
@@ -573,7 +621,7 @@ def rst_segments(text: str) -> list[tuple[str | None, str]]:
 
 
 def clean_rst(text: str) -> str:
-    """Strip reST markup noise to readable plain text).
+    """Strip reST markup noise to readable plain text.
 
     Dropped: label targets, `:option:` lines, and the pinned navigation
     directives WITH their indented blocks (toctree/image/automodule/
@@ -618,7 +666,7 @@ def clean_rst(text: str) -> str:
 
 
 def extract_rst(repo: str, rel: str, path: Path, cluster: str) -> list[Chunk]:
-    """Extract one reST source into sectioned chunks).
+    """Extract one reST source into sectioned chunks.
 
     page is None (section provenance instead); the chunk-ID para-index
     is a per-file running counter, so IDs are unique and rebuild-stable
@@ -657,7 +705,31 @@ _MD_HTML_RE = re.compile(r"<[^>]+>")
 _MD_CODE_RE = re.compile(r"`([^`]*)`")
 _MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__")
 _MD_ITAL_RE = re.compile(r"\*([^*]+)\*|(?<!\w)_([^_]+)_(?!\w)")
-_MD_FENCE_RE = re.compile(r"^(```|~~~)")
+_MD_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def _md_fence_step(
+    line: str, fence: tuple[str, int] | None
+) -> tuple[bool, tuple[str, int] | None]:
+    """Advance Markdown fenced-code state by one line.
+
+    Returns ``(is_fence_line, new_fence)``.  An opening fence starts with
+    three or more backticks or tildes; its matching close uses the same
+    character at least as many times with only optional trailing spaces.
+    """
+    m = _MD_FENCE_RE.match(line)
+    if fence is None:
+        if m is not None:
+            marker = m.group(1)
+            # Backtick info strings cannot contain backticks (CommonMark).
+            if marker[0] == "`" and "`" in m.group(2):
+                return False, None
+            return True, (marker[0], len(marker))
+        return False, None
+    char, min_len = fence
+    if m is not None and m.group(1)[0] == char and len(m.group(1)) >= min_len and not m.group(2).strip():
+        return True, None
+    return False, fence
 
 
 def md_segments(text: str) -> list[tuple[str | None, str]]:
@@ -665,24 +737,29 @@ def md_segments(text: str) -> list[tuple[str | None, str]]:
 
     ATX headings only (measured grammar above); depth = the # count,
     and the section path is the " > " joined chain, as for TeX/reST.
+    Lines inside fenced code blocks (backticks or tildes) are never
+    treated as headings.
     """
     lines = text.splitlines()
     segments: list[tuple[str | None, str]] = []
     stack: list[tuple[int, str]] = []
+    fence: tuple[str, int] | None = None
     start = 0
     i = 0
     while i < len(lines):
-        m = _MD_ATX_RE.match(lines[i])
-        if m is not None:
-            segments.append((_section_path(stack),
-                             "\n".join(lines[start:i])))
-            level = len(m.group(1))
-            title = m.group(2).strip()
-            stack = [(l, t) for l, t in stack if l < level]
-            stack.append((level, title))
-            start = i + 1
-            i += 1
-            continue
+        is_fence, fence = _md_fence_step(lines[i], fence)
+        if not is_fence and fence is None:
+            m = _MD_ATX_RE.match(lines[i])
+            if m is not None:
+                segments.append((_section_path(stack),
+                                 "\n".join(lines[start:i])))
+                level = len(m.group(1))
+                title = m.group(2).strip()
+                stack = [(l, t) for l, t in stack if l < level]
+                stack.append((level, title))
+                start = i + 1
+                i += 1
+                continue
         i += 1
     segments.append((_section_path(stack), "\n".join(lines[start:])))
     return [(path, seg) for path, seg in segments if seg.strip()]
@@ -693,12 +770,17 @@ def clean_md(text: str) -> str:
 
     Dropped: HTML decoration spans (the material-icons glue), fence
     markers, blockquote ticks.  Kept as inner text: images (alt),
-    links, bold/italic markers, inline code.  Same contract as
-    clean_rst — prose survives, glue does not.
+    links, bold/italic markers, inline code.  Lines inside fenced code
+    blocks are kept verbatim so placeholders and operators survive.
     """
     out = []
+    fence: tuple[str, int] | None = None
     for line in text.splitlines():
-        if _MD_FENCE_RE.match(line):
+        is_fence, fence = _md_fence_step(line, fence)
+        if is_fence:
+            continue
+        if fence is not None:
+            out.append(line)
             continue
         line = _MD_IMAGE_RE.sub(r"\1", line)
         line = _MD_LINK_RE.sub(r"\1", line)
@@ -837,8 +919,10 @@ class _WordHTMLParser(html.parser.HTMLParser):
         elif tag == "p":
             self._flush()  # unclosed <P>: a new one closes it
             self._p = []
-        elif tag == "td" and self._td is None:
-            self._td = [] if self._p is None else None
+        elif tag == "td":
+            self._flush()
+            if self._td is None:
+                self._td = []
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -846,11 +930,13 @@ class _WordHTMLParser(html.parser.HTMLParser):
             self._head = False
         elif tag == "p":
             self._flush()
-        elif tag == "td" and self._td is not None:
-            text = re.sub(r"\s+", " ", "".join(self._td)).strip()
-            if text:
-                self.paragraphs.append(text)
-            self._td = None
+        elif tag == "td":
+            self._flush()
+            if self._td is not None:
+                text = re.sub(r"\s+", " ", "".join(self._td)).strip()
+                if text:
+                    self.paragraphs.append(text)
+                self._td = None
 
     def handle_data(self, data):
         if self._head:
@@ -862,7 +948,7 @@ class _WordHTMLParser(html.parser.HTMLParser):
 
 
 def extract_htm(repo: str, rel: str, path: Path, cluster: str) -> list[Chunk]:
-    """Extract the DivGeo HTML manual into text chunks).
+    """Extract the DivGeo HTML manual into text chunks.
 
     The source declares ``charset=windows-1252`` and does NOT decode as
     utf-8 (measured) — utf-8 is tried first, cp1252 is the fallback.

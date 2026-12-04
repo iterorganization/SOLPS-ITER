@@ -36,7 +36,7 @@ def test_a_moved_build_records_and_every_face_finds_it(
     pointer = _default_share() / HOME_POINTER_NAME
     assert pointer.is_file()
     assert pointer.read_text(encoding="utf-8").strip() == str(moved)
-    # a clean shell — no variable, no override, fresh process state:
+    # a clean shell (no variable, no override, fresh process state):
     # the ladder resolves the MOVED store and searches it
     locate.set_index_home(None)
     assert locate.index_home() == moved
@@ -81,3 +81,24 @@ def test_a_build_back_into_the_default_clears_the_record(
     assert code == 0
     assert not (_default_share() / HOME_POINTER_NAME).exists()
     assert (_default_share() / DB_NAME).is_file()
+
+
+def test_full_or_readonly_home_does_not_crash_redirected_setup(
+        indexable_checkout, tmp_path: Path, monkeypatch, capsys):
+    # Block the default user_share path with a regular file so mkdir/write
+    # raises OSError (simulates full-quota or read-only $HOME even as root).
+    blocker = tmp_path / "blocked-share"
+    blocker.write_text("file blocking directory", encoding="utf-8")
+    monkeypatch.setattr(locate, "user_share", lambda: blocker)
+    moved = tmp_path / "scratch-home"
+
+    code = run_setup(indexable_checkout / "SOLPS-ITER", share=moved,
+                     install_icon=False)
+    err = capsys.readouterr().err
+    assert code == 0
+    assert (moved / DB_NAME).is_file()
+    assert "could not record index home" in err
+
+    # clear_recorded_home also catches OSError cleanly
+    locate.clear_recorded_home()
+

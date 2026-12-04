@@ -7,8 +7,8 @@
 // selection ring — lives here, while the page owns the DOM: the dialog,
 // the ARIA combobox/listbox wiring, the focus trap, and the action
 // handlers.  No DOM globals are touched in this module, so
-// `node --input-type=module` imports it directly in
-// tests/test_palette_us006.py and tests/test_paste_us023.py.
+// `node --input-type=module` imports it directly, with no
+// DOM shim.
 //
 // THE COMMANDS are exactly the four the story accepts —
 //

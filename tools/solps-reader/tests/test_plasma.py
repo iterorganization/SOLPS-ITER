@@ -38,15 +38,16 @@ def _resolve_shape(shape, nstra=NSTRA):
 
 
 def _write_binary(path: Path, *, version=CURRENT, nstra=NSTRA,
-                  skip=()) -> dict[str, np.ndarray]:
+                  skip=(), marker_width: int = 4) -> dict[str, np.ndarray]:
     """Write a synthetic binary b2fplasma; returns the model by name."""
     model: dict[str, np.ndarray] = {}
     seq = _sequence(version)
+    mfmt = "<i" if marker_width == 4 else "<q"
     with open(path, "wb") as fh:
         def write_record(payload: bytes) -> None:
-            fh.write(struct.pack("<i", len(payload)))
+            fh.write(struct.pack(mfmt, len(payload)))
             fh.write(payload)
-            fh.write(struct.pack("<i", len(payload)))
+            fh.write(struct.pack(mfmt, len(payload)))
 
         write_record(b"VERSION" + version.encode() + b" "
                      + b"synth".ljust(32))
@@ -338,6 +339,80 @@ def test_text_garbage_refuses(tmp_path: Path):
     with pytest.raises(B2fplasmaFormatError) as exc:
         read_b2fplasma(d / "b2fplasma")
     assert "expected record" in str(exc.value)
+
+
+def test_binary_truncated_inside_last_data_record_refuses(tmp_path: Path):
+    """A binary b2fplasma cut mid-payload of its last record (wall-clock
+    kill or full disk) must fail on open with the record's name, never
+    seek past EOF and report OK."""
+    d = tmp_path / "trunc_last"
+    d.mkdir()
+    _write_b2fstate(d / "b2fstate")
+    _write_binary(d / "b2fplasma")
+    raw = (d / "b2fplasma").read_bytes()
+    # chop 16 bytes off the end (inside the last data record's payload)
+    (d / "b2fplasma").write_bytes(raw[:-16])
+    with pytest.raises(B2fplasmaFormatError) as exc:
+        read_b2fplasma(d / "b2fplasma")
+    text = str(exc.value)
+    assert "truncated" in text or "disagree" in text, text
+
+
+def test_binary_eight_byte_record_markers_read_identically(tmp_path: Path):
+    """Files written with 8-byte Fortran record markers (-frecord-marker=8)
+    are detected by their bookends and read identically to 4-byte files."""
+    d = tmp_path / "rm8"
+    d.mkdir()
+    _write_b2fstate(d / "b2fstate")
+    model = _write_binary(d / "b2fplasma", marker_width=8)
+    with read_b2fplasma(d / "b2fplasma") as pl:
+        assert pl.encoding == "binary"
+        assert pl.keys() == list(model.keys())
+        for name, expected in model.items():
+            np.testing.assert_allclose(pl[name].ravel(order="F"), expected)
+
+
+def test_large_text_b2fplasmf_is_not_misread_as_big_endian(
+        tmp_path: Path, monkeypatch):
+    """An ASCII b2fplasmf larger than ~1.35 GB starts with b'VERS' (which
+    unpacks to >i = 1,447,383,635): it must NOT be refused as big-endian."""
+    import os
+    d = tmp_path / "huge_ascii"
+    d.mkdir()
+    _write_b2fstate(d / "b2fstate")
+    f = d / "b2fplasmf"
+    _write_ascii(f)
+    real_stat = Path.stat
+
+    def huge_stat(self, *a, **k):
+        st = real_stat(self, *a, **k)
+        if self == f:
+            vals = list(st)
+            vals[6] = 1_500_000_000  # st_size > 1.35 GiB
+            return os.stat_result(vals)
+        return st
+
+    monkeypatch.setattr(Path, "stat", huge_stat)
+    with read_b2fplasma(f) as pl:
+        assert pl.encoding == "ascii"
+        assert "te" in pl
+
+
+def test_ascii_skips_blank_lines_between_records(tmp_path: Path):
+    """Blank lines between ASCII b2fplasmf records are skipped, not treated
+    as EOF."""
+    d = tmp_path / "blanks"
+    d.mkdir()
+    _write_b2fstate(d / "b2fstate")
+    f = d / "b2fplasmf"
+    _write_ascii(f)
+    text = f.read_text(encoding="ascii")
+    # insert blank lines before every *cf: header
+    spaced = text.replace("*cf:", "\n\n*cf:")
+    f.write_text(spaced, encoding="ascii")
+    with read_b2fplasma(f) as pl:
+        assert pl.encoding == "ascii"
+        assert "te" in pl and pl.records[-1].spec.name == _sequence(CURRENT)[-1].name
 
 
 # -- CLI wiring (floor-gated like every analysis command) --------------------

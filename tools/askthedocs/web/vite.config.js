@@ -3,11 +3,10 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [sveltekit()],
-	// expose ASKTHEDOCS_* env vars to the client bundle — the
-	// build-mode flag.  `ASKTHEDOCS_MODE=api npm run build:api` compiles
-	// $lib/data.js onto the FastAPI backend; the default build stays
-	// on the fragmented pagefind index.  ASKTHEDOCS_API_BASE (default ''
-	// = same origin) is the other knob.
+	// expose ASKTHEDOCS_* env vars to the client bundle:
+	// ASKTHEDOCS_API_BASE (default '' = same origin) is the one the
+	// client reads; it relocates the askthedocs service for split
+	// deployments.
 	envPrefix: 'ASKTHEDOCS_',
 	build: {
 		rolldownOptions: {

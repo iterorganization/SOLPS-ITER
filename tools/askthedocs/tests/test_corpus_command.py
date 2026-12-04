@@ -60,7 +60,7 @@ def test_a_required_leg_neither_present_nor_recorded_still_refuses(
 def test_the_non_public_submodule_never_blocks_a_real_clone(
         tmp_path: Path, capsys, monkeypatch) -> None:
     """The field shape the git-less fixtures cannot reach: a REAL git
-    parent whose tree declares the adas gitlink, never initialized —
+    parent whose tree declares the adas gitlink, never initialized:
     the state of every actual clone (the submodule is non-public;
     nobody can initialize it).  The verb lists the corpus; the
     excepted submodule is neither a leg nor a demand."""
@@ -95,3 +95,48 @@ def test_the_non_public_submodule_never_blocks_a_real_clone(
     assert "cannot produce a complete index" not in out
     assert "modules/adas" not in out
     assert (tmp_path / "corpus.json").is_file()
+
+
+def test_default_output_paths_use_index_home_not_package_dir(
+        tmp_path: Path, monkeypatch) -> None:
+    from askthedocs import corpus, locate, switches
+
+    data_home = tmp_path / "my-data-home"
+    monkeypatch.setenv(locate.HOME_ENV, str(data_home))
+    pkg_out = Path(corpus.__file__).resolve().parents[2] / "out"
+
+    assert corpus.default_out() == data_home / "corpus.json"
+    assert build_mod.default_db() == data_home / "askthedocs.db"
+    assert build_mod.default_summary() == data_home / "build_summary.json"
+    assert switches.default_switches() == data_home / "switches.json"
+    for p in (corpus.default_out(), build_mod.default_db(),
+              build_mod.default_summary(), switches.default_switches()):
+        assert pkg_out not in p.parents
+
+
+def test_corpus_and_build_write_to_index_home_and_honor_switches_override(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    from askthedocs import corpus, floor, locate
+
+    root = make_indexable_checkout(tmp_path / "tree")
+    data_home = tmp_path / "index-home"
+    custom_sw = tmp_path / "custom" / "switches.json"
+    monkeypatch.setenv(floor.REPOS_ENV, str(root))
+    monkeypatch.setenv(locate.HOME_ENV, str(data_home))
+
+    rc1 = cli.main(["corpus"])
+    out1 = capsys.readouterr().out
+    assert rc1 == 0
+    assert (data_home / "corpus.json").is_file()
+    assert str(data_home / "corpus.json") in out1
+    pkg_out = Path(corpus.__file__).resolve().parents[2] / "out"
+    assert str(pkg_out) not in out1
+
+    rc2 = cli.main(["build", "--switches", str(custom_sw)])
+    out2 = capsys.readouterr().out
+    assert rc2 == 0
+    assert (data_home / "askthedocs.db").is_file()
+    assert (data_home / "build_summary.json").is_file()
+    assert custom_sw.is_file()
+    assert str(data_home / "askthedocs.db") in out2
+

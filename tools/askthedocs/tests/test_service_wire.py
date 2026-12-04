@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from askthedocs import api, service
 from askthedocs.setup import run_setup
-from tests.conftest import make_corpus_store, make_indexable_checkout
+from tests.conftest import (make_corpus_store, make_indexable_checkout,
+                            service_client)
 
 
 def _built(tmp_path: Path, monkeypatch=None) -> tuple[TestClient, Path]:
@@ -18,14 +19,14 @@ def _built(tmp_path: Path, monkeypatch=None) -> tuple[TestClient, Path]:
     share = tmp_path / "share"
     run_setup(root / "SOLPS-ITER", share=share, install_icon=False)
     repos = {"SOLPS-ITER": root / "SOLPS-ITER"}
-    client = TestClient(service.create_app(db_path=share / "askthedocs.db",
-                                           repos=repos))
+    client = service_client(service.create_app(
+        db_path=share / "askthedocs.db", repos=repos))
     return client, root
 
 
 def _synthetic(tmp_path: Path, rows: list[dict], name="svc") -> TestClient:
     db = make_corpus_store(tmp_path / name, rows)
-    return TestClient(service.create_app(db_path=db, repos={}))
+    return service_client(service.create_app(db_path=db, repos={}))
 
 
 # ------------------------------------------------------- contract surface
@@ -44,7 +45,7 @@ def test_validation_and_error_mapping(tmp_path):
     assert client.get("/search", params={"q": ""}).status_code == 422
     bad = client.get("/search", params={"q": "zzqqxx", "limit": 0})
     assert bad.status_code == 422
-    gone = TestClient(service.create_app(
+    gone = service_client(service.create_app(
         db_path=tmp_path / "absent.db", repos={}))
     assert gone.get("/search", params={"q": "x"}).status_code == 503
 
@@ -89,7 +90,7 @@ def test_status_current_then_drift_then_missing(tmp_path, monkeypatch):
     def none_found():
         raise FileNotFoundError("no store anywhere")
     monkeypatch.setattr(service.locate, "resolve_db", none_found)
-    absent = TestClient(service.create_app(repos={}))
+    absent = service_client(service.create_app(repos={}))
     assert absent.get("/status").status_code == 503
 
 
@@ -108,7 +109,7 @@ def test_reindex_discipline(tmp_path, monkeypatch):
     doc.write_text(doc.read_text(encoding="utf-8") + "\nNew tail\n",
                    encoding="utf-8")
     # no drift yet? it drifted - but first prove the no-drift refusal
-    fresh = TestClient(service.create_app(
+    fresh = service_client(service.create_app(
         db_path=client.app.state.db_path, repos={
             "SOLPS-ITER": root / "SOLPS-ITER"}))
     # the happy path: a rebuild serves the new state atomically
@@ -130,8 +131,8 @@ def test_reindex_discipline(tmp_path, monkeypatch):
 
 def test_reindex_skips_an_unextractable_document_and_names_it(tmp_path):
     client, root = _built(tmp_path)
-    # a document the rebuild cannot extract (the review harness's
-    # --break state): the rebuild no longer fails on it - the source
+    # a document the rebuild cannot extract (a source in the
+    # broken state): the rebuild does not fail on it; the source
     # is skipped and named in the job's record, the index installs,
     # and the rest of the corpus stays searchable
     (root / "SOLPS-ITER" / "doc" / "broken.rst").write_bytes(
@@ -184,7 +185,7 @@ def test_child_failure_keeps_the_previous_index_and_cleans_up(tmp_path):
 
 
 def test_reindex_requires_a_store(tmp_path):
-    gone = TestClient(service.create_app(
+    gone = service_client(service.create_app(
         db_path=tmp_path / "absent.db", repos={}))
     assert gone.post("/reindex").status_code == 503
 

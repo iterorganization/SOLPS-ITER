@@ -17,10 +17,12 @@ Two consumption tiers:
   (14 tools; the catalog is one face of the same package).
 
 Backup/iterate variants (``name.i``, ``name_1``..``name_5``,
-``name.<date>``, ``name.<version>``) follow their base file's rule
-(the last complete record is the catalog's subject; iterates are
-provenance).  `.DS_Store` and `*.md5` sidecars are machine/junk and
-skipped everywhere (the manifest's own stability rule).
+``name.<date>``, ``name.<version>``, and the numbered saves such as
+``fort.44.0000`` that a run's ``b2mn.exe.dir/`` folder holds) follow
+their base file's rule (the last complete record is the catalog's
+subject; iterates are provenance).  `.DS_Store` and `*.md5` sidecars
+are machine/junk and skipped everywhere (the manifest's own stability
+rule).
 
 ## The solver's state outputs
 
@@ -30,7 +32,7 @@ skipped everywhere (the manifest's own stability rule).
 | `b2fplasma` (+ ASCII twin `b2fplasmf`) | reader (`plasma`) | on-demand summaries/fields/exports | not a catalog surface: 191 binary records are a working session's material, not a page; one CLI/MCP call answers any slice |
 | `b2fmovie` | — | — | omitted: machine-scale movie output (up to GBs per run); no derived view exists and none is planned; the raw file stays in the run folder |
 | `b2fparam`, `b2frates`, `b2fpardf`, `b2ftrack`, `b2ftrace` | — | — | omitted: solver bookkeeping streams; their content is provenance already carried by the file inventory + code-version line |
-| `b2fgmtry` | reader (`nc`-family geometry reads), catalog (deck inventory) | grid dimensions; geometry file entry | Run page: grid column everywhere + Input deck's geometry line; the mesh itself is VISUALIZED in the wall-load figures |
+| `b2fgmtry` | reader (`gmtry`), catalog (deck inventory) | grid dimensions; geometry file entry | Run page: grid column everywhere + Input deck's geometry line; the mesh itself is VISUALIZED in the wall-load figures |
 | `b2batch.nc`, `b2tallies.nc` | reader (`nc`) | on-demand dumps/plots | not a catalog surface; same tier as `b2fplasma`: ask the reader |
 
 ## Time histories and convergence
@@ -46,9 +48,9 @@ skipped everywhere (the manifest's own stability rule).
 
 | File | Consumed by | Derived into | Displayed |
 |---|---|---|---|
-| `fort.44` (+ `.i`) | reader (`ft44`), catalog (manifests) | grid/species/code-version; the wall-load tallies; the wall-gate geometry check | Run page: header block + Wall loads section (figure on gate pass, the recorded cause verbatim otherwise) |
+| `fort.44` (+ `.i`) | reader (`ft44`), catalog (manifests) | grid/species/code-version; the wall-load tallies; the wall-gate geometry check | Run page: header block + Wall loads section (figure on wall gate pass, the recorded cause verbatim otherwise) |
 | `fort.46` | reader (`ft46`), catalog (manifests) | provenance (version, git hash, triangle count, species) | Run page: provenance line |
-| `fort.30` | catalog (wall gate, via the family deck) | the mesh the wall areas are verified against | visualized inside every wall-load figure; named in the gate's recorded outcome |
+| `fort.30` | catalog (wall gate, via the family deck) | the mesh the wall areas are verified against | visualized inside every wall-load figure; named in the wall gate's recorded outcome |
 | `fort.10/.11/.31/.33/.34/.35` | — | — | omitted: EIRENE's raw atomic/divertor data blocks; specialist input to physics kernels, not page content |
 | `*.trc` (+ `.i`): `sources`, `residuals`, `integral`, `intshrt`, `bln*`, `sepdata`, `user*`, `test*` | — | — | omitted: EIRENE trace streams; energy/particle balances exist as derived views on request; none requested so far (a named work item if IO asks) |
 | `*.ps`: `residuals`, `energy_balance`, `particle_balance`, `b2time2d_*`, `resall_*`, `rqahereg` | — | — | omitted: the solver's own PostScript snapshots, superseded by the catalog's derived figures |
@@ -64,7 +66,7 @@ skipped everywhere (the manifest's own stability rule).
 | `b2mn.dat` (effective: the run's own, else the family baserun's) | catalog (switchsets) | the effective switch set, joined to the documented defaults (`same`/`differs`/`no-default`/`unknown`); lines whose quoted name starts with `#` are recorded as commented out, never as set | Run page Switches table + the Switch index page (both directions) |
 | `b2.*.parameters` (boundary, neutrals, transport, numerics, user, wall_save, + templates) | — | — | omitted: raw input content (the doctrine above); inventory + md5 only |
 | `b2ah/ar/ai/ag.dat` + `.prt`, `b2mn.prt`, `b2y?.dat`, `b2md.dat`, `mesh.extra`, `NREG`, `SOLPS_FLUIDS` | — | — | omitted: deck machinery and switch echoes; the effective switches already render as the joined table |
-| grid/triangulation set: `gridue`, `grid*.sno`, `*.trg/.str/.dg/.dgo/.geo/.ogr/.equ`, `tria.*`, `triang.hed/.eir`, `triageom.*`, `triangles.dat`, `template.*`, `contour*`, `carre.*`, `iterm.carre.128`, `Baseline2008*`, `F57*`, `<shot>.*`, `shadow.dat`, `sput_trg.sum` | — | — | omitted: grid-generation inputs and DivGeo/Carre outputs; the RESULTING mesh is what physics reads (via `fort.30`/`b2fgmtry`, both ruled above) |
+| grid/triangulation set: `gridue`, `grid*.sno`, `*.trg/.str/.dg/.dgo/.geo/.ogr/.equ`, `tria.*`, `triang.hed/.eir`, `triageom.*`, `triangles.dat`, `template.*`, `contour*`, `carre.*`, `iterm.carre.128`, `Baseline2008*`, `F57*`, `<shot>.*`, `shadow.dat`, `sput_trg.sum` | — | — | omitted: grid-generation inputs and DivGeo/Carre outputs; the RESULTING mesh is what physics reads (via `fort.30`/`b2fgmtry`, both decided above) |
 | `plasmastate.NNNN` (snapshot series) | — | — | omitted: coupled-code state snapshots (40 in one corpus run); no consumer asked; a named work item if coupled-run users appear |
 | `structure.dat`, `rzpsi.dat`, `frontier.dat`, `btor.dat`, `.na_feedback` | — | — | omitted: auxiliary machine inputs; inventory + md5 only |
 | scripts & docs: `Makefile`, `*.py`, `*.scr`, `README.md`, `COMMENTS`, `ACKNOWLEDGEMENT`, `Instructions.*` | — | — | omitted: family tooling and prose; they live in the repository, not a run catalog |
@@ -75,7 +77,7 @@ Older SOLPS versions and shared databases carry optional
 compatibility names beside the current ones.  None of them is
 consumed by either tier; presence and absence are both silent
 (`b2.log`/`b2.log.gz` are symlinks to `run.log`/`run.log.gz`; either
-name satisfies the solver family — the same content under a legacy
+name satisfies the solver family, and the same content under a legacy
 name changes nothing here).
 
 | File | Consumed by | Derived into | Displayed |
@@ -105,6 +107,7 @@ tables); `monitor-tail`, `trace`, `ps-snapshot`, `fort-block`,
   {"pattern": "*.md5",                            "rule": "sidecar"},
   {"pattern": "*.i",                              "rule": "iterate"},
   {"pattern": "*_[0-9]",                          "rule": "iterate"},
+  {"pattern": "fort.??.[0-9][0-9][0-9][0-9]",     "rule": "iterate"},
   {"pattern": "run.log*",                         "rule": "bookkeeping"},
   {"pattern": "b2.log*",                          "rule": "legacy-log"},
   {"pattern": "fort.21",                          "rule": "legacy-input"},
@@ -209,6 +212,7 @@ tables); `monitor-tail`, `trace`, `ps-snapshot`, `fort-block`,
   {"pattern": "dst?",                             "rule": "stream"},
   {"pattern": "eirtria.log",                      "rule": "bookkeeping"},
   {"pattern": "vertex_data.out",                  "rule": "bookkeeping"},
+  {"pattern": "b2ag.log",                         "rule": "bookkeeping"},
   {"pattern": "*.tar.gz",                         "rule": "family-tooling"}
 ]
 ```

@@ -1,36 +1,59 @@
-"""The MCP face of SOLPS-Reader — run analysis over the wire.
+"""The MCP face of SOLPS-Reader: run analysis over the wire.
 
 Fourteen read-only tools answering questions about SOLPS-ITER run
 directories (inventories, field summaries, convergence, plasma state,
 the full plasma solution, wall loadings), the dated doc/LOG changelog,
-and the shipped run-catalog artifacts (catalog summaries, manifests,
-the ruled switch joins). Powered by the SOLPS-Reader library this
-package installs — the MCP answers and the CLI share one
-implementation.
+and your built run catalog (catalog summaries, manifests, the
+switch joins). Powered by the SOLPS-Reader library this package
+installs: the MCP answers and the CLI share one implementation.
 
-Per-call semantics: every tool takes its run directory, file, or
-catalog location as an EXPLICIT argument; a call without it answers
-a loud named error with an example. The server never assumes a
-location — pointed-at data, never installed data.
+Per-call semantics: every tool takes its run directory or file as an
+EXPLICIT argument; a call without it answers a loud named error with
+an example: pointed-at data, never installed data. The four catalog
+tools are the one exception: with no argument they read your built
+catalog (the catalog home every catalog verb resolves, one ladder);
+none built yet answers with the build remedy and the gallery, never
+a traceback.
 
 Run with ``solps-mcp`` (or ``python -m solps_reader.mcp``).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
+
+# the extras split: with the [mcp] extra absent, refuse with the
+# named remedy instead of a traceback (find_spec itself can raise
+# when the name is blocked in sys.modules)
+try:
+    _mcp_stack = importlib.util.find_spec("mcp") is not None
+except (ImportError, ValueError):
+    _mcp_stack = False
+if not _mcp_stack:
+    from solps_reader import floor
+    pip = floor.pip_of_this_install()
+    sys.stderr.write(
+        "solps-mcp: the MCP stack is the optional [mcp] extra. Install "
+        f"with {pip} install "
+        "'tools/solps-reader[mcp]' from the "
+        f"clone root, or {pip} install './solps-reader[mcp]' from tools/\n")
+    raise SystemExit(2)
+
 from mcp.server.mcpserver import MCPServer
 from solps_reader import __version__
 from solps_reader.cli import (
     _NUMERIC_KINDS,
     _classify_trace,
     _field_candidates,
-    _stat_cells,
+    _rollup_verdict,
+    _time_bases,
     _trace_drift,
     check_grid,
     format_plasma_summary,
@@ -40,7 +63,7 @@ from solps_reader.ft44 import Ft44FormatError, read_ft44, read_ft44_header
 from solps_reader.ft46 import Ft46FormatError, read_ft46
 from solps_reader.gmtry import read_b2fgmtry
 from solps_reader.nc import NcFormatError, load_nc
-from solps_reader.plasma import B2fplasmaFormatError, read_b2fplasma
+from solps_reader.plasma import read_b2fplasma
 from solps_reader.state import read_b2fstate
 
 #: example paths used ONLY inside the no-argument error messages —
@@ -147,6 +170,16 @@ def scan_run_directory(path: str = "") -> str:
     return "\n".join(lines)
 
 
+def _check_file(p: Path, expected_name: str) -> str | None:
+    """Return a clear error when *p* is a directory or missing."""
+    if p.is_dir():
+        return (f"ERROR: {p} is a directory, not a file; pass the "
+                f"file path inside it (e.g. {p / expected_name})")
+    if not p.is_file():
+        return f"ERROR: no such file: {p}"
+    return None
+
+
 @mcp.tool()
 def fort44_summary(path: str = "") -> str:
     """Summarize a fort.44 file: header, species, grid geometry, and the full
@@ -159,8 +192,9 @@ def fort44_summary(path: str = "") -> str:
     if not path:
         return _need_arg("path", "fort.44 path", EXAMPLE_RUN + "/run_restart/fort.44")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "fort.44")
+    if err:
+        return err
     try:
         ft = read_ft44(p)
     except Ft44FormatError as exc:
@@ -207,8 +241,9 @@ def fort44_field(
     if not path:
         return _need_arg("path", "fort.44 path", EXAMPLE_RUN + "/run_restart/fort.44")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "fort.44")
+    if err:
+        return err
     try:
         ft = read_ft44(p)
     except Ft44FormatError as exc:
@@ -271,8 +306,9 @@ def fort46_summary(
     if not path:
         return _need_arg("path", "fort.46 path", EXAMPLE_RUN + "/run_restart/fort.46")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "fort.46")
+    if err:
+        return err
     try:
         ft = read_ft46(p)
     except Ft46FormatError as exc:
@@ -309,8 +345,9 @@ def fort46_field(
     if not path:
         return _need_arg("path", "fort.46 path", EXAMPLE_RUN + "/run_restart/fort.46")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "fort.46")
+    if err:
+        return err
     try:
         ft = read_ft46(p)
     except Ft46FormatError as exc:
@@ -351,10 +388,11 @@ def run_convergence(
     if not path:
         return _need_arg("path", "b2time.nc path", EXAMPLE_RUN + "/run_restart/b2time.nc")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "b2time.nc")
+    if err:
+        return err
     try:
-        ncf = load_nc(p)
+        ncf = load_nc(p, max_ndim=1)
     except NcFormatError as exc:
         return f"ERROR: not a readable NetCDF file: {exc}"
     n = ncf.num_records
@@ -379,6 +417,8 @@ def run_convergence(
         f"{'tail change':>12}  verdict",
     ]
     verdicts = []
+    active_classes = []
+    time_bases = set(_time_bases(traces))
     for name in traces:
         arr = np.asarray(ncf[name], dtype=float).ravel()
         var = ncf.variable(name)
@@ -394,26 +434,34 @@ def run_convergence(
         elif base == "non-finite":
             verdict = "non-finite values (no verdict)"
             rel = 0.0
+        elif base == "too-short":
+            verdict = "too-short (fewer than 6 records; no verdict)"
+            rel = 0.0
         else:
             rel = _trace_drift(arr, tail_fraction)
             verdict = {
                 "near-plateau": "near-plateau (slow drift)",
                 "evolving": "still evolving",
             }.get(base, base)
-        if name == "timesa" and len(arr) > 1 and bool(np.all(np.diff(arr) > 0)):
-            verdict += "; strictly increasing time base (expected)"
+        is_time_base = name in time_bases
+        if is_time_base:
+            verdict += "; time base (excluded from verdict)"
         verdicts.append(verdict)
-        rel_cell = "-" if base == "non-finite" else _fmt(rel)
+        if base != "constant" and not is_time_base:
+            active_classes.append(base)
+        rel_cell = "-" if base in ("non-finite", "too-short") else _fmt(rel)
         out.append(
             f"{name:<10} {units:<20} {_fmt(arr[0]):>12} {_fmt(arr[-1]):>12} "
             f"{rel_cell:>12}  {verdict}"
         )
     active = [v for v in verdicts if "constant" not in v and "time base" not in v]
     plateaued = sum(1 for v in active if v.startswith(("plateaued", "near-plateau")))
+    run_verdict = _rollup_verdict(active_classes)
     out += [
         "",
-        f"Summary: {plateaued}/{len(active)} active monitors plateaued "
-        f"(tail fraction {tail_fraction:g}, thresholds 1e-3 / 1e-2 relative).",
+        f"Summary: verdict: {run_verdict}; {plateaued}/{len(active)} active "
+        f"monitors plateaued (tail fraction {tail_fraction:g}, "
+        "thresholds 1e-3 / 1e-2 relative).",
         "Verdict heuristic, not physics: check the plot before trusting a run.",
     ]
     return "\n".join(out)
@@ -432,8 +480,9 @@ def state_summary(
     if not path:
         return _need_arg("path", "b2fstate path", EXAMPLE_RUN + "/run_restart/b2fstate")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "b2fstate")
+    if err:
+        return err
     try:
         st = read_b2fstate(p)
     except (OSError, ValueError) as exc:
@@ -445,17 +494,34 @@ def state_summary(
         na = st.fields["na"]  # (gx, gy, ns)
         ne = st.fields["ne"]
         z = np.array([sp.zamin for sp in st.species])
-        residual = float(np.abs(ne - (na * z[None, None, :]).sum(axis=2)).max())
-        rel = residual / max(float(np.abs(ne).max()), 1.0)
-        out.append(f"quasineutrality ne = Σ z·na: max residual {residual:.3e} "
-                   f"(rel {rel:.1e}): {'PASS' if rel < 1e-10 else 'CHECK'}")
+        diff_qn = np.abs(ne - (na * z[None, None, :]).sum(axis=2))
+        finite_qn = diff_qn[np.isfinite(diff_qn)]
+        finite_ne = ne[np.isfinite(ne)]
+        if finite_qn.size == 0:
+            out.append("quasineutrality ne = Σ z·na: non-finite: CHECK")
+        else:
+            residual = float(finite_qn.max())
+            ne_scale = (float(np.abs(finite_ne).max())
+                        if finite_ne.size else 1.0)
+            rel = residual / max(ne_scale, 1.0)
+            nonfin = diff_qn.size - finite_qn.size
+            note = f", {nonfin} non-finite cells" if nonfin else ""
+            verdict = "PASS" if (rel < 1e-10 and nonfin == 0) else "CHECK"
+            out.append(f"quasineutrality ne = Σ z·na: max residual {residual:.3e} "
+                       f"(rel {rel:.1e}{note}): {verdict}")
 
     # -- drift status: the dia-drift velocity record is identically zero when
     #    drifts are off (observed on ITER_2275; a data fact, not a parse one)
     if "uadia" in st:
         dia = np.asarray(st.fields["uadia"], dtype=float)
-        state = "identically zero (drifts disabled in this run)" \
-            if not dia.any() else f"nonzero (range {_fmt(dia.min())}..{_fmt(dia.max())})"
+        finite_dia = dia[np.isfinite(dia)]
+        if finite_dia.size == 0:
+            state = "non-finite"
+        elif not finite_dia.any() and finite_dia.size == dia.size:
+            state = "identically zero (drifts disabled in this run)"
+        else:
+            state = (f"nonzero (range {_fmt(float(finite_dia.min()))}.."
+                     f"{_fmt(float(finite_dia.max()))})")
         out.append(f"drifts (uadia): {state}")
 
     # -- physics ranges, interior cells only (guard ring excluded), te/ti J→eV
@@ -471,22 +537,29 @@ def state_summary(
         arr = np.asarray(st.fields[key], dtype=float)
         if arr.ndim >= 2:
             arr = arr[2:nx + 2, 2:ny + 2]
-        ranges.append(f"{label}: {_fmt(arr.min() * scale)}..{_fmt(arr.max() * scale)}")
+        finite = arr[np.isfinite(arr)]
+        if finite.size == 0:
+            ranges.append(f"{label}: non-finite")
+        else:
+            ranges.append(f"{label}: {_fmt(float(finite.min()) * scale)}.."
+                          f"{_fmt(float(finite.max()) * scale)}")
     out += ["interior-cell ranges: " + "; ".join(ranges)]
 
     # -- optional grid cross-check (three sub-checks)
-    cgp = Path(check_grid_path)
-    if str(cgp) and cgp.is_file():
-        try:
-            gm = read_b2fgmtry(cgp)
-        except (OSError, ValueError) as exc:
-            out.append(f"grid cross-check: SKIPPED (unreadable b2fgmtry: {exc})")
+    if check_grid_path:
+        cgp = Path(check_grid_path)
+        if cgp.is_file():
+            try:
+                gm = read_b2fgmtry(cgp)
+            except (OSError, ValueError) as exc:
+                out.append(f"grid cross-check: SKIPPED (unreadable b2fgmtry: {exc})")
+            else:
+                lines, ok = check_grid(st, gm, str(cgp))
+                out += ["grid cross-check vs b2fgmtry:"] + lines
         else:
-            lines, ok = check_grid(st, gm, str(cgp))
-            out += ["grid cross-check vs b2fgmtry:"] + lines
+            out.append(f"grid cross-check: SKIPPED (no b2fgmtry at {cgp})")
     else:
-        out.append("grid cross-check: SKIPPED (no b2fgmtry at "
-                   f"{cgp}; pass check_grid_path to enable)")
+        out.append("grid cross-check: SKIPPED (pass check_grid_path to enable)")
     return "\n".join(out)
 
 
@@ -502,8 +575,9 @@ def plasma_summary(path: str = "", b2fstate: str = "") -> str:
         return _need_arg("path", "b2fplasma path",
                          EXAMPLE_RUN + "/run_restart/b2fplasma")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "b2fplasma")
+    if err:
+        return err
     try:
         pl = read_b2fplasma(p, b2fstate=b2fstate or None)
     except (OSError, ValueError) as exc:
@@ -521,8 +595,12 @@ def plasma_summary(path: str = "", b2fstate: str = "") -> str:
                 continue
             arr = pl[key]
             arr = arr[2:nx + 2, 2:ny + 2]
-            ranges.append(f"{label}: {_fmt(arr.min() * scale)}.."
-                          f"{_fmt(arr.max() * scale)}")
+            finite = arr[np.isfinite(arr)]
+            if finite.size == 0:
+                ranges.append(f"{label}: non-finite")
+            else:
+                ranges.append(f"{label}: {_fmt(float(finite.min()) * scale)}.."
+                              f"{_fmt(float(finite.max()) * scale)}")
         if ranges:
             out += ["interior-cell ranges: " + "; ".join(ranges)]
         out.append("drill into any record with plasma_field(path, field)")
@@ -543,8 +621,9 @@ def plasma_field(path: str = "", field: str = "") -> str:
     if not field:
         return _need_arg("field", "record name", "te")
     p = Path(path)
-    if not p.is_file():
-        return f"ERROR: no such file: {p}"
+    err = _check_file(p, "b2fplasma")
+    if err:
+        return err
     try:
         pl = read_b2fplasma(p)
     except (OSError, ValueError) as exc:
@@ -552,9 +631,9 @@ def plasma_field(path: str = "", field: str = "") -> str:
     try:
         try:
             arr = pl[field]
-        except KeyError:
-            return (f"ERROR: no record {field!r} in {p.name}; available: "
-                    f"{pl.keys()}")
+        except KeyError as exc:
+            msg = exc.args[0] if exc.args else str(exc)
+            return f"ERROR: {p.name}: {msg}"
         shape = "x".join(str(d) for d in arr.shape) or "scalar"
         flat = arr.ravel(order="F")
         head = ", ".join(f"{v:.6e}" for v in flat[:12])
@@ -581,7 +660,7 @@ def _log_entries(log_path: Path) -> tuple[list[str], list[str]]:
     log = log_path
     if not log.is_file():
         return [], []
-    lines = log.read_text(errors="replace").splitlines()
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     dates: list[str] = []
     current = "?"
     for line in lines:
@@ -612,11 +691,14 @@ def search_changelog(query: str, log_path: str = "") -> str:
     hits fall back to the most selective single token."""
     if not log_path:
         return _need_arg("log_path", "doc/LOG path", "/path/to/SOLPS-ITER/doc/LOG")
-    lines, dates = _log_entries(Path(log_path))
+    lp = Path(log_path)
+    if not lp.is_file():
+        return f"ERROR: changelog file not found: {lp}"
+    lines, dates = _log_entries(lp)
     hits = _log_hits(lines, dates, query)
     note = ""
     if not hits and lines:
-        # Phrase missed — retry per token, most selective (fewest hits) wins.
+        # Phrase missed: retry per token, most selective (fewest hits) wins.
         per_token = {
             tok: _log_hits(lines, dates, tok)
             for tok in query.split()
@@ -631,7 +713,7 @@ def search_changelog(query: str, log_path: str = "") -> str:
             note = f"; no match for full phrase, fell back to '{tok}'"
     doc_hits = [
         f"doc: {p.name}"
-        for p in log_path.parent.glob("*")
+        for p in sorted(lp.parent.glob("*"))
         if query.lower() in p.name.lower()
     ]
     if not hits and not doc_hits:
@@ -653,7 +735,7 @@ def search_changelog(query: str, log_path: str = "") -> str:
 
 
 # ----------------------------------------------------------------------
-# Catalog tools (2026-09-23) — the publication-tier JSON layer shared with
+# Catalog tools: the publication-tier JSON layer shared with
 # the static site (catalog/build_catalog.py). One engine, two faces: these
 # tools serve the same manifests the browser catalog renders, so an AI
 # answer and a web page can never disagree.
@@ -666,7 +748,33 @@ def _load_catalog_index(catalog_dir: Path) -> list[dict]:
         raise FileNotFoundError(
             f"no catalog index at {index_path}; run catalog/build_manifests.py first"
         )
-    return json.loads(index_path.read_text())["runs"]
+    return json.loads(index_path.read_text(encoding="utf-8"))["runs"]
+
+
+def _catalog_root_or_remedy(catalog_dir: str) -> tuple[Path | None, str | None]:
+    """Resolve the catalog root for the four catalog tools: the
+    explicit argument, else the user's own catalog home (the one
+    ladder every catalog verb resolves). Answers ``(root, None)``
+    when a built catalog stands there, ``(None, remedy)`` when it
+    does not (the remedy names the build command and the gallery,
+    never a traceback)."""
+    from . import catalog_sources
+    if catalog_dir:
+        root = Path(catalog_dir).expanduser()
+        where = f"no built catalog at {root}"
+    else:
+        root = catalog_sources.catalog_root()
+        where = f"no built catalog yet (your catalog home: {root})"
+    from solps_reader import floor
+    if floor.probe_readable(root) is None:
+        return None, floor.unreadable_path_message(root, "catalog home")
+    if (root / "out" / "index.json").is_file():
+        return root, None
+    return None, (
+        f"{where}. Build one: 'solps-reader catalog build' (add runs "
+        "first with 'solps-reader catalog add <path>'). To see a "
+        "catalog built from synthetic runs first: 'solps-reader "
+        "catalog gallery'.")
 
 
 @mcp.tool()
@@ -679,17 +787,20 @@ def catalog_summary(catalog_dir: str = "") -> str:
     "list the runs"; it carries precomputed verdicts and provenance, so it
     is cheaper than scanning run directories. Generated by
     catalog/build_manifests.py from the run files; regenerate if stale.
+    With no catalog_dir your built catalog answers (the catalog home
+    every catalog verb resolves).
     """
-    if not catalog_dir:
-        return _need_arg("catalog_dir", "catalog root", "/path/to/catalog")
+    root, remedy = _catalog_root_or_remedy(catalog_dir)
+    if remedy is not None:
+        return remedy
     try:
-        runs = _load_catalog_index(Path(catalog_dir))
+        runs = _load_catalog_index(root)
     except (OSError, json.JSONDecodeError, KeyError) as exc:
         return f"catalog unavailable: {exc}"
 
     try:
         out = [
-            f"catalog: {len(runs)} runs ({catalog_dir})",
+            f"catalog: {len(runs)} runs ({root})",
             "",
             f"{'verdict':>12}  {'machine':<7} {'grid':>7}  run",
             "-" * 88,
@@ -723,10 +834,11 @@ def run_manifest(run: str, catalog_dir: str = "") -> str:
     run X's wall loads sit". `run` is the catalog name, or any unique
     substring of it (e.g. 'run_with_drifts', 'variant042', '2275').
     """
-    if not catalog_dir:
-        return _need_arg("catalog_dir", "catalog root", "/path/to/catalog")
+    root, remedy = _catalog_root_or_remedy(catalog_dir)
+    if remedy is not None:
+        return remedy
     try:
-        runs = _load_catalog_index(Path(catalog_dir))
+        runs = _load_catalog_index(root)
     except (OSError, json.JSONDecodeError, KeyError) as exc:
         return f"catalog unavailable: {exc}"
 
@@ -744,8 +856,13 @@ def run_manifest(run: str, catalog_dir: str = "") -> str:
                 f"{run!r} is ambiguous; matches:\n  "
                 + "\n  ".join(r["name"] for r in matches)
             )
-        manifest_path = Path(catalog_dir) / "out" / matches[0]["manifest"]
-        return manifest_path.read_text()
+        out_root = (root / "out").resolve()
+        manifest_path = (out_root / matches[0]["manifest"]).resolve()
+        if not manifest_path.is_relative_to(out_root):
+            return (f"catalog unavailable: manifest path "
+                    f"{matches[0]['manifest']!r} leaves the catalog "
+                    f"folder {out_root}; rebuild the catalog")
+        return manifest_path.read_text(encoding="utf-8")
     except (KeyError, TypeError) as exc:
         return (f"catalog unavailable: index entry is malformed ({exc!r}); "
                 "rebuild the catalog (its manifests builder)")
@@ -755,7 +872,7 @@ def run_manifest(run: str, catalog_dir: str = "") -> str:
 
 
 # ----------------------------------------------------------------------
-# SwitchJoin tools (2026-09-28) — the ruled documentation<->run join.
+# SwitchJoin tools: the documentation<->run join.
 # Doctrine: the catalog artifact out/switchsets.json (schema
 # catalog-switchsets/1, built by catalog/build_switchsets.py per catalog
 # catalog/build_switchsets.py) is the SINGLE source of truth — these tools never re-parse
@@ -768,7 +885,7 @@ SWITCHSETS_SCHEMA = "catalog-switchsets/1"
 
 def _load_switchsets(catalog_dir: Path) -> dict:
     """Load the SwitchJoin artifact or raise an honest, named error.
-    Absence names the catalog build step — a silent empty would fake
+    Absence names the catalog build step: a silent empty would fake
     'no switches set', which is never true."""
     path = catalog_dir / "out" / "switchsets.json"
     if not path.is_file():
@@ -777,12 +894,12 @@ def _load_switchsets(catalog_dir: Path) -> dict:
             "SwitchJoin step (the catalog's switchsets builder, catalog/build_switchsets.py); "
             "run it in the catalog repo and retry"
         )
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     schema = data.get("schema")
     if schema != SWITCHSETS_SCHEMA:
         raise ValueError(
             f"unsupported switchsets schema {schema!r} at {path} "
-            f"(expected {SWITCHSETS_SCHEMA!r}) — rebuild the artifact "
+            f"(expected {SWITCHSETS_SCHEMA!r}): rebuild the artifact "
             "(the catalog's switchsets builder)"
         )
     return data
@@ -809,10 +926,11 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
     ('run_with_drifts', '2275'), per the run_manifest rule. Chain to the
     docs with the askthedocs MCP face's search_docs('<switch>',
     cluster='source_switch'); the citation section IS the switch name."""
-    if not catalog_dir:
-        return _need_arg("catalog_dir", "catalog root", "/path/to/catalog")
+    root, remedy = _catalog_root_or_remedy(catalog_dir)
+    if remedy is not None:
+        return remedy
     try:
-        data = _load_switchsets(Path(catalog_dir))
+        data = _load_switchsets(root)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         return f"ERROR: {exc}"
 
@@ -851,10 +969,10 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
     commented = entry.get("commented_out") or {}
     out = [
         f"run {name}: {entry['switch_count']} switches set in the effective deck",
-        f"artifact: {SWITCHSETS_SCHEMA} ({catalog_dir}/out/switchsets.json)",
+        f"artifact: {SWITCHSETS_SCHEMA} ({root}/out/switchsets.json)",
         f"effective b2mn.dat: {eff['path']} [{eff['source_file']}] "
         f"{eff['bytes']} B, md5 {eff['md5']}",
-        f"askthedocs switch inventory pin: {inv['path']} md5 {inv['md5']} "
+        f"switch inventory: {inv['origin']}, md5 {inv['md5']} "
         f"({inv['counts']['switches']} switches, "
         f"{inv['counts']['documented']} documented)",
         "vs_default counts: "
@@ -897,7 +1015,7 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
 
 @mcp.tool()
 def switch_runs(switch: str, catalog_dir: str = "") -> str:
-    """The citation->runs direction of the ruled documentation<->run join:
+    """The citation->runs direction of the documentation<->run join:
     which cataloged runs set a switch, and to what. Per run: name,
     family, value, and vs_default (same / differs / no_default_in_inventory
     / unknown_to_inventory), plus the docs pointer so a citation chains
@@ -913,10 +1031,11 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
 
     Call for "which runs set switch S", "runs using facdrift/drifts",
     "turn this citation into run evidence"."""
-    if not catalog_dir:
-        return _need_arg("catalog_dir", "catalog root", "/path/to/catalog")
+    root, remedy = _catalog_root_or_remedy(catalog_dir)
+    if remedy is not None:
+        return remedy
     try:
-        data = _load_switchsets(Path(catalog_dir))
+        data = _load_switchsets(root)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         return f"ERROR: {exc}"
 
@@ -928,21 +1047,28 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
 
     idx = data["inverted_index"]
     table = data["runs"]
-    inv = data["provenance"]["inventory"]
+    inv = data.get("provenance", {}).get("inventory") or {}
+    if inv.get("origin") == "absent" or "counts" not in inv or "md5" not in inv:
+        reason = inv.get("reason") or "no switch inventory was available at catalog build"
+        remedy = inv.get("remedy") or "rebuild the catalog with a complete checkout"
+        return (
+            f"no switch inventory in this catalog ({root}/out/switchsets.json): "
+            f"{reason}. Remedy: {remedy}."
+        )
     n_runs = len(table)
     # Rows come from the per-run deck records (the artifact's runs
     # tables) — the same section run_switches reads, so the two join
     # directions can never disagree. The artifact's own inverted_index
-    # is only a cross-check: the shipped artifact drops its
+    # is only a cross-check: the built artifact drops its
     # unknown_to_inventory switches from the index (4 entries), and a
     # disagreement is surfaced below, never silently resolved.
     setting = {n: sorted(rn for rn, e in table.items() if n in e["switches"])
                for n in names}
     distinct = {sw for e in table.values() for sw in e["switches"]}
     orientation = (
-        f"artifact: {SWITCHSETS_SCHEMA} ({catalog_dir}/out/switchsets.json), "
+        f"artifact: {SWITCHSETS_SCHEMA} ({root}/out/switchsets.json), "
         f"{len(distinct)} distinct switch names set across {n_runs} "
-        f"cataloged runs (artifact counts block: "
+        f"cataloged runs (every name set; switches indexed: "
         f"{data['counts']['distinct_switches_set']}); askthedocs switch "
         f"inventory pins {inv['counts']['switches']} switches "
         f"({inv['counts']['documented']} documented) md5 {inv['md5']}"
@@ -951,8 +1077,8 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
     unknown = [n for n in names if not setting[n]]
     if unknown:
         # a name no run sets but some runs COMMENT OUT (the quoted name
-        # starts with '#'): named, never silently absent — the same
-        # visibility rule the run pages carry
+        # starts with '#'): named, never silently absent (the same
+        # visibility rule the run pages carry)
         commented_hits = {
             n: sorted(rn for rn, e in table.items()
                       if n in (e.get("commented_out") or {}).get(
@@ -997,7 +1123,8 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
         f"{'run':<42} {'family':<22} {'switch':<24} {'value':<8} vs_default",
     ]
     for run in sorted(common):
-        family = run.split("/", 1)[0]
+        parts = run.split("/")
+        family = parts[1] if len(parts) >= 2 else parts[0]
         for n in names:
             e = table[run]["switches"][n]
             out.append(f"{run:<42} {family:<22} {n:<24} "
@@ -1016,8 +1143,8 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
     out += [
         "",
         "docs pointer: the askthedocs MCP face; "
-        "search_docs('<switch>', cluster='source_switch') "
-        "); the citation section IS the switch name; get_chunk(<chunk_id>) "
+        "search_docs('<switch>', cluster='source_switch'); "
+        "the citation section IS the switch name; get_chunk(<chunk_id>) "
         "fetches the passage.",
     ]
     return "\n".join(out)
@@ -1028,9 +1155,9 @@ def startup_gate() -> None:
     initialized submodules, no server. The refusal (discovery stop or
     missing submodule list, each piece with its remedy) goes to
     stderr and the process exits before serving anything."""
-    from solps_reader import floor
+    from solps_reader import catalog_sources, floor
     try:
-        report = floor.check_floor()
+        report = floor.check_floor(share=catalog_sources.floor_share())
     except floor.FloorError as exc:
         raise SystemExit(str(exc)) from None
     if not report.ok:

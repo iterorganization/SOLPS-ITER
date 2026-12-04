@@ -19,7 +19,7 @@ name and the caller catalogs the run without a switch set.
 
 Everything here is synthetic and standalone. The sweep test walks
 every deck file the test tree carries, so a new deck fixture fails
-the suite until its expected outcome is ruled on: nothing can look
+the suite until its expected outcome is recorded: nothing can look
 like a miss by omission.
 """
 
@@ -252,7 +252,7 @@ def test_every_deck_in_the_tree_reads_or_names_its_skips() -> None:
              if p.is_file() and _deck_name(p.name)}
     assert found == set(EXPECTED), (
         "every deck fixture must be pinned here; new fixtures are "
-        "ruled on by adding their expected outcome")
+        "recorded by adding their expected outcome")
     for rel, expected in sorted(EXPECTED.items()):
         text = (FIXTURES / rel).read_bytes().decode("latin-1")
         if expected == "refused":

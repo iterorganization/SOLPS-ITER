@@ -1,4 +1,4 @@
-"""Command-line interface: ``solps_reader <family> <command>``.
+"""Command-line interface: ``solps-reader <family> <command>``.
 
 Commands per family:
 
@@ -30,11 +30,11 @@ Commands per family:
   first values.
 - ``plasma export <file> -o <out.npz>`` — every record as arrays
   (npz-only: species-resolved records have no honest csv layout).
-- ``setup [path]`` — the floor check plus a status report: where the
-  SOLPS-ITER checkout was found, its submodules, and the run-catalog
-  snapshot. The same floor gates every analysis command above and the
-  MCP server (``--version``/``--help`` stay exempt: refusing a version
-  query over a missing repository is theater).
+- ``setup [path]``: the floor check plus a status report naming where
+  the SOLPS-ITER checkout was found and its submodules. The same floor
+  gates every analysis command above and the MCP server
+  (``--version``/``--help`` stay exempt: refusing a version query over a
+  missing repository is theater).
 - ``catalog compare <run-a> <run-b> [--remove] [--no-build]`` — record
   any two runs (group-qualified names, cross-group pairs included) as
   an A/B state-diff comparison and rebuild: the pair's deck and page
@@ -55,16 +55,16 @@ Commands per family:
   run-catalog site over the catalog groups: the remembered sources in
   list order plus the example runs always last, or a one-shot
   repeatable ``--runs`` set for this build alone. Paths are cataloged
-  in the order given. A user build seats in the per-user share and
-  never touches the shipped pages; ``--in-tree`` writes beside the
-  builders (the maintainer's bump path). Unchanged runs reuse their
+  in the order given. A user build lands in the per-user share and
+  never writes inside the checkout; ``--in-tree`` writes beside the
+  builders (the maintainer's gate path). Unchanged runs reuse their
   cached analysis (``--force`` recomputes everything, byte-identical
   either way; ``--prune-cache`` drops entries a build did not
-  reference). ``catalog open`` opens the built site (yours first,
-  else the shipped example pages, named). Every catalog verb also
+  reference). ``catalog open`` opens your built site (nothing else
+  ships to open). Every catalog verb also
   takes ``--home PATH`` (and honors ``$SOLPS_READER_HOME``):
-  the one redirect moving the whole catalog — sources file, analysis
-  cache, built sites, gallery — off the quota-limited per-user share.
+  the one redirect moving the whole catalog: sources file, analysis
+  cache, built sites, gallery, off the quota-limited per-user share.
 """
 
 from __future__ import annotations
@@ -74,6 +74,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -83,13 +84,22 @@ from solps_reader import catalog_sources, floor
 from solps_reader.ft44 import Ft44, Ft44Field, Ft44FormatError, read_ft44
 from solps_reader.ft46 import Ft46, Ft46Field, Ft46FormatError, read_ft46
 from solps_reader.gmtry import B2fgmtry, B2fgmtryFormatError, read_b2fgmtry
-from solps_reader.nc import NcFile, NcFormatError, load_nc
+from solps_reader.nc import (
+    NcFile,
+    NcFormatError,
+    NcSummary,
+    NcVarSummary,
+    load_nc,
+    nc_variable_names,
+    summarize_nc,
+)
 from solps_reader.plasma import (
     B2fplasma,
     B2fplasmaFormatError,
     read_b2fplasma,
 )
 from solps_reader.state import B2fstate, B2fstateFormatError, read_b2fstate
+from solps_reader.unknown_format import NEWER_READER
 
 #: Width of the label column in the summary header block ("grid", "version",
 #: "species", "fields").
@@ -274,6 +284,26 @@ def _add_state_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="b2time.nc of run B for a convergence annotation "
         "(informational; does not gate the diff)",
     )
+    diff.add_argument(
+        "--names",
+        nargs=2,
+        metavar=("NAME-A", "NAME-B"),
+        default=None,
+        help="names for runs A and B, printed in the summary's "
+        "first line instead of their paths",
+    )
+
+
+def _version_line() -> str:
+    """The version plus, when a catalog build has happened on this
+    machine, the checkout commit it was last built from."""
+    from solps_reader import stamp
+    from solps_reader.catalog_sources import catalog_root
+    line = f"%(prog)s {solps_reader.__version__}"
+    built = stamp.recorded_commit(catalog_root())
+    if built:
+        line += f" (last catalog build from checkout {built})"
+    return line
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -283,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Readers & CLI for SOLPS-ITER output files",
     )
     parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {solps_reader.__version__}"
+        "--version", action="version", version=_version_line(),
     )
     subparsers = parser.add_subparsers(dest="family", metavar="<family>")
     _add_setup_subparser(subparsers)
@@ -349,12 +379,20 @@ def _add_setup_subparser(subparsers: argparse._SubParsersAction) -> None:
     setup = subparsers.add_parser(
         "setup",
         help="floor check + status report: where the SOLPS-ITER "
-             "checkout is, its submodules, the run-catalog snapshot",
+             "checkout is and its submodules",
     )
     setup.add_argument(
         "path", type=Path, default=None, nargs="?",
-        help="path to the SOLPS-ITER checkout (default: discover via "
-             "$ASKTHEDOCS_REPOS_ROOT, the launch directory, ~/SOLPS-ITER)",
+        help="path to the SOLPS-ITER checkout (default: the first one "
+             "found among $SOLPS_REPOS_ROOT, $SOLPSTOP, the launch "
+             "directory and its parents, the root an earlier setup "
+             "recorded, and ~/SOLPS-ITER)",
+    )
+    setup.add_argument(
+        "--home", metavar="PATH", default=None,
+        help="where setup records the checkout and catalog builders "
+             "(default: the per-user share; $SOLPS_READER_HOME moves "
+             "it wholesale)",
     )
 
 
@@ -374,7 +412,7 @@ def _add_catalog_subparser(subparsers: argparse._SubParsersAction) -> None:
     catalog_home.add_argument(
         "--home", metavar="PATH", default=None,
         help="where this catalog lives: the sources file, the "
-             "analysis cache, and every built site seat under one "
+             "analysis cache, and every built site under one "
              "root (default: the per-user share; "
              "$SOLPS_READER_HOME moves it wholesale)",
     )
@@ -397,8 +435,9 @@ def _add_catalog_subparser(subparsers: argparse._SubParsersAction) -> None:
     build.add_argument(
         "--in-tree", action="store_true",
         help="write into the catalog tree's own out/ beside the "
-             "builders: the maintainer's bump path; user builds seat "
-             "in the per-user share and never touch the shipped pages",
+             "builders: the maintainer's path. User builds go to "
+             "the per-user share and never write inside the "
+             "checkout",
     )
     build.add_argument(
         "--force", action="store_true",
@@ -466,9 +505,8 @@ def _add_catalog_subparser(subparsers: argparse._SubParsersAction) -> None:
              "their status")
     commands.add_parser(
         "open", parents=[catalog_home],
-        help="open the built catalog site in a browser (your "
-             "built site first, else the shipped example site, "
-             "named)")
+        help="open your built catalog site in a browser (says "
+             "how to build one when none is built)")
     compare = commands.add_parser(
         "compare", parents=[catalog_home],
         help="record any two runs as an A/B comparison and rebuild "
@@ -495,13 +533,48 @@ def _add_catalog_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="build the bundled case gallery (two healthy groups, a "
              "family-name collision, two sick folders, one recorded "
              "cross-group comparison) into the share and print its "
-             "path: the dev/QA visual surface",
+             "path (synthetic runs, zero setup)",
     )
     gallery.add_argument(
         "--catalog", metavar="PATH", default=None,
-        help="the catalog tree holding the builders (same ladder as "
-             "build)",
+        help="the catalog tree holding the builders (found the same "
+             "way as for build)",
     )
+    recut = commands.add_parser(
+        "recut", parents=[catalog_home],
+        help="cut the committed expected manifest again: build the "
+             "examples from nothing twice, require the two lists to be "
+             "the same bytes, write the list with its record and print "
+             "what changed against the old list (the maintainer's act "
+             "when a change moves what the catalog builds: a change in "
+             "the catalog or reader tools, a new matplotlib version, or "
+             "an example-run release you adopt)",
+    )
+    recut.add_argument(
+        "--dry", action="store_true",
+        help="show the verdict and what would change; the committed "
+             "list is not written (the two builds stand in the catalog "
+             "tree's out/)",
+    )
+    recut.add_argument(
+        "--catalog", metavar="PATH", default=None,
+        help="the catalog tree holding the builders and the committed "
+             "expected manifests (found the same way as for build)",
+    )
+
+
+def _load_runs_source(tree: Path):
+    """The builders' own runs-discovery module, read from the catalog
+    tree; None when the tree has none."""
+    lookup = tree / "runs_source.py"
+    if not lookup.is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "catalog_runs_source", lookup)
+    runs_source = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runs_source)
+    return runs_source
 
 
 def _catalog_tree(parser: argparse.ArgumentParser,
@@ -511,7 +584,7 @@ def _catalog_tree(parser: argparse.ArgumentParser,
     Ladder: the --catalog path > $SOLPS_READER_CATALOG > ./catalog
     under the launch directory > the launch directory itself > the
     tree setup recorded.  The builders are repo-folder content, so
-    the tree is found where the package checkout lives — never inside
+    the tree is found where the package checkout lives, never inside
     an installed site-packages; the recorded rung makes the verbs
     work from any directory after one setup.
     """
@@ -534,11 +607,26 @@ def _catalog_tree(parser: argparse.ArgumentParser,
     tried = "\n".join(f"  - {v}: {c}" for v, c in candidates)
     parser.exit(2, "solps-reader: catalog tree not found (no "
                    "build_catalog.py beside it); tried:\n" + tried +
-                   "\nthe catalog tree is the catalog/ folder inside the "
-                   "solps-reader repository clone (it holds the builder "
+                   "\nthe catalog tree is tools/solps-reader/catalog inside "
+                   "the SOLPS-ITER repository clone (it holds the builder "
                    "scripts). Run the command from that folder, pass "
-                   "--catalog PATH, or run 'solps-reader setup' once "
-                   "from the folder to record its location\n")
+                   "--catalog PATH, or run 'solps-reader setup' once from "
+                   "the checkout to record its location\n")
+
+
+def _install_remedy(iter_path=None) -> str:
+    """The pip-install command matching the extras present in this
+    environment: base package or [mcp]; its pip is the one beside the
+    interpreter in use (``floor.pip_command``), named from the clone
+    root when that environment sits in the checkout."""
+    import importlib.util
+    try:
+        has_mcp = importlib.util.find_spec("mcp") is not None
+    except (ImportError, ValueError):
+        has_mcp = False
+    spec = "'tools/solps-reader[mcp]'" if has_mcp else "tools/solps-reader"
+    return (f"re-run {floor.pip_command(iter_path)} install {spec} "
+            "from the clone root (the README's Updates section)")
 
 
 def _run_catalog_build(parser: argparse.ArgumentParser,
@@ -549,27 +637,26 @@ def _run_catalog_build(parser: argparse.ArgumentParser,
     switch sets -> the site, over the catalog groups (the remembered
     sources + the example runs, or a one-shot --runs set).
 
-    Seating (the placement doctrine): a user build writes the
-    per-user share and never touches the checkout — the shipped pages
-    beside the builders stay pristine; ``--in-tree`` is the
-    maintainer's bump path (the rebuild that reproduces the shipped
-    bytes for the gate).  The overrides serve the gallery verb (its
-    own seat, sources, and one-shot group set).
+    Where the build lands: a user build writes the
+    per-user share and never touches the checkout; ``--in-tree`` is
+    the maintainer's gate path (the rebuild the gate proves against
+    its committed expected-manifest).  The overrides serve the
+    gallery verb (its own folder, sources, and one-shot group set).
     """
     tree = _catalog_tree(parser, getattr(args, "catalog", None))
     runs = (runs_override if runs_override is not None
             else getattr(args, "runs", None))
     if out_override is not None:
         out = Path(out_override)
-        seat = f"{out}"
+        place = f"{out}"
     elif getattr(args, "in_tree", False):
         out = tree / "out"
-        seat = "the catalog tree (--in-tree, the maintainer path)"
+        place = "the catalog tree (--in-tree, the maintainer path)"
     else:
         root = catalog_sources.sources_path().parent
         out = root / "out"
-        seat = (f"the per-user share ({out})"
-                if root == catalog_sources.default_share_root()
+        place = (f"the per-user share ({out})"
+                if root.resolve() == catalog_sources.default_share_root().resolve()
                 else f"the catalog home at {out} "
                      "($SOLPS_READER_HOME / --home)")
     sources = (Path(sources_override)
@@ -580,24 +667,25 @@ def _run_catalog_build(parser: argparse.ArgumentParser,
     if getattr(args, "no_examples", False):
         runs_args.append("--no-examples")
     out_args = ["--out", str(out)]
-    # the cache seats beside the sources file and is handed down
+    # the cache lives beside the sources file and is handed down
     # explicitly: builder subprocesses never guess a home
     cache_args = ["--cache", str(sources.parent / "cache")]
     if getattr(args, "force", False):
         cache_args.append("--force")
     if getattr(args, "prune_cache", False):
         cache_args.append("--prune-cache")
-    # the pair-deck stage: recorded comparisons always; a user build
-    # also seats its own family decks (the examples' are committed).
+    # the pair-deck stage: recorded comparisons + every known
+    # group's family decks, all into the out tree (nothing is committed).
     # The sources path is resolved HERE and handed down — builder
     # subprocesses never guess a home.
     sources_args = ["--sources", str(sources)]
-    deck_args = ["--recorded", *sources_args, *runs_args]
+    deck_args = ["--recorded", "--user-families", *sources_args,
+                 *runs_args]
     if not getattr(args, "in_tree", False):
-        deck_args += ["--user-families", "--seat-out", str(out)]
-    # the user-seat build moment (the determinism rule): a wall
+        deck_args += ["--out", str(out)]
+    # the build moment of a user's catalog (the determinism rule): a wall
     # clock rides ONLY the per-user share build — the maintainer
-    # --in-tree path and the gallery's override seat stay clock-free
+    # --in-tree path and the gallery's own folder stay clock-free
     # (the site renders the line only when user groups stand, so an
     # examples-only user build stays clean too)
     from datetime import datetime
@@ -606,39 +694,93 @@ def _run_catalog_build(parser: argparse.ArgumentParser,
             and out_override is None):
         site_args += ["--built-at",
                       datetime.now().isoformat(timespec="seconds")]
+    # a build with no runs anywhere is refused here, before the first
+    # step starts, with the refusal that step raises: one message in
+    # place of a traceback.  The lookup is the builders' own, read
+    # from the catalog tree.
+    runs_source = _load_runs_source(tree)
+    if runs_source is not None:
+        try:
+            resolved_groups = runs_source.resolve_groups(
+                runs, include_examples=not getattr(args, "no_examples", False),
+                sources_file=sources, cwd=tree,
+                catalog_root=catalog_sources._catalog_root_override)
+        except runs_source.RunsError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        for g in resolved_groups:
+            if g["status"] != "ok":
+                continue
+            root = Path(g["path"])
+            if any((root / m).exists()
+                   for m in ("fort.44", "b2fstate", "b2time.nc")):
+                if runs:
+                    print(
+                        f"error: {root}: folder is itself a single run; "
+                        "pass its parent folder instead",
+                        file=sys.stderr,
+                    )
+                else:
+                    label = g.get("label") or g.get("slug") or root.name
+                    print(
+                        f"error: group '{label}' ({root}): folder is itself a "
+                        "single run; add its parent folder instead "
+                        f"(remove it with 'solps-reader catalog remove {label}')",
+                        file=sys.stderr,
+                    )
+                return 2
     steps = (
         ("pair decks",
          [sys.executable, str(tree / "build_diff_decks.py"), *deck_args]),
         ("run manifests",
          [sys.executable, str(tree / "build_manifests.py"),
-          *runs_args, *out_args, *cache_args, *sources_args,
-          *([] if getattr(args, "in_tree", False)
-            else ["--paint-example-figures"])]),
+          *runs_args, *out_args, *cache_args, *sources_args]),
         ("switch sets",
          [sys.executable, str(tree / "build_switchsets.py"),
           *runs_args, *out_args, *sources_args]),
         ("the site",
          [sys.executable, str(tree / "build_catalog.py"), *site_args]),
     )
+    sub_env = catalog_sources.builder_env()
     for label, cmd in steps:
-        proc = subprocess.run(cmd, cwd=str(tree))
+        proc = subprocess.run(cmd, cwd=str(tree), env=sub_env)
         if proc.returncode != 0:
             print(f"solps-reader: catalog build failed at {label} "
                   f"(exit {proc.returncode})", file=sys.stderr)
             return 2
     site = out / "site" / "index.html"
     print(f"catalog site: {site}")
-    print(f"seated in {seat}")
-    print("open it in a browser or 'solps-reader catalog open'; the "
-          "recipe and the maintainer contract live in the package "
-          "README, 'The catalog in depth'")
+    print(f"written to {place}")
+    if out_override is None:
+        print("open it in a browser or 'solps-reader catalog open'; the "
+              "recipe and the maintainer contract live in the manual, "
+              "'The catalog in depth'")
+    else:
+        print("open it in a browser; the recipe and the maintainer "
+              "contract live in the manual, 'The catalog in depth'")
+    # the build-act staleness check (never on read paths): one line
+    # when the checkout moved past the recorded install commit.  The
+    # stamp always lands in the catalog home (the ladder's one root,
+    # whatever tree this build wrote); a build with no resolvable
+    # checkout stands down
+    from solps_reader import stamp
+    try:
+        _report = floor.check_floor(share=catalog_sources.floor_share())
+        _iter_path = _report.iter_path if _report.ok else None
+    except floor.FloorError:
+        _iter_path = None
+    notice = stamp.check_and_notice(
+        _iter_path, catalog_sources.catalog_root(),
+        remedy=_install_remedy(_iter_path))
+    if notice:
+        print(notice)
     return 0
 
 
 def _run_catalog_gallery(parser: argparse.ArgumentParser,
                          args: argparse.Namespace) -> int:
     """The case gallery: the bundled synthetic fixtures through the
-    REAL build path, into the share's own gallery seat — two healthy
+    REAL build path, into the share's own gallery folder: two healthy
     groups (one carrying an automatic family-pair deck), the same
     family name in both (the collision case), two sick folders
     (named + skipped), and one recorded cross-group comparison.  A
@@ -653,50 +795,99 @@ def _run_catalog_gallery(parser: argparse.ArgumentParser,
         parser.exit(2, "solps-reader: gallery fixtures missing: "
                       + ", ".join(missing) + "\n(run from the package "
                       "checkout; the fixtures ship in its tests)\n")
-    seat = catalog_sources.sources_path().parent / "gallery"
-    sources = seat / "sources.json"
-    sources.parent.mkdir(parents=True, exist_ok=True)
-    sources.write_text(
-        '{\n  "comparisons": [\n    {"a": "alpha/FAM_X/run_a",'
-        '\n     "b": "beta/FAM_X/run_c"}\n  ],\n'
-        '  "sources": []\n}\n',
-        encoding="utf-8")
+    gallery_home = catalog_sources.sources_path().parent / "gallery"
+    sources = gallery_home / "sources.json"
+    try:
+        sources.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sources.with_name(f".{sources.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(
+                '{\n  "comparisons": [\n    {"a": "alpha/FAM_X/run_a",'
+                '\n     "b": "beta/FAM_X/run_c"}\n  ],\n'
+                '  "sources": []\n}\n',
+                encoding="utf-8")
+            os.replace(tmp, sources)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        where = getattr(exc, "filename", None) or str(gallery_home)
+        reason = exc.strerror or str(exc)
+        print(f"error: cannot write gallery in {where}: {reason}",
+              file=sys.stderr)
+        return 2
     print("gallery: building the bundled case fixtures "
           "(two healthy groups, a family-name collision, two sick "
           "folders, one recorded cross-group comparison)")
     rc = _run_catalog_build(
-        parser, args, out_override=seat / "out", sources_override=sources,
-        runs_override=[str(g) for g in groups])
+        parser, args, out_override=gallery_home / "out",
+        sources_override=sources, runs_override=[str(g) for g in groups])
     if rc == 0:
-        print("gallery site: " + str(seat / "out" / "site" / "index.html"))
+        print("gallery site: "
+              + str(gallery_home / "out" / "site" / "index.html"))
         print("open it in a browser: every display case on one page")
     return rc
 
 
+def _run_catalog_recut(parser: argparse.ArgumentParser,
+                       args: argparse.Namespace) -> int:
+    """The maintainer's re-cut of the committed expected manifest: the
+    examples are built from nothing twice with the catalog check's own
+    builders and flags, the two lists must be the same bytes, and the
+    list of the matplotlib this Python runs with is written with its
+    record (the B2.5 commit of the checkout, the example release, the
+    matplotlib), with the change against the old list printed.
+    ``--dry`` shows all of it and leaves the committed list alone (the
+    two builds stand in the catalog tree's out/, where the check
+    builds).  Exit 2 when nothing was written: no example runs were
+    found, a builder failed, or the two builds differ."""
+    from solps_reader import recut
+    tree = _catalog_tree(parser, getattr(args, "catalog", None))
+    examples = None
+    runs_source = _load_runs_source(tree)
+    if runs_source is not None:
+        try:
+            examples, _via = runs_source.resolve_examples(
+                cwd=tree,
+                catalog_root=catalog_sources._catalog_root_override)
+        except runs_source.RunsError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    print("recut: the examples are built from nothing twice, with the "
+          "catalog check's own builders; the two lists must be the same "
+          "bytes")
+    return recut.recut(tree, None, examples=examples, dry=bool(args.dry))
+
+
 def _run_catalog_open(parser: argparse.ArgumentParser) -> int:
-    """Open the built site: the user's share build first, else the
-    shipped example pages beside the builders — each named."""
+    """Open YOUR built catalog site. Nothing else exists to open: the
+    package ships no site. No built site answers with the build
+    remedy and the gallery, never a bare error."""
     import webbrowser
     share = (catalog_sources.sources_path().parent / "out" / "site"
              / "index.html")
     if share.is_file():
-        webbrowser.open(share.resolve().as_uri())
+        headless_linux = (
+            sys.platform.startswith("linux")
+            and not os.environ.get("BROWSER")
+            and not os.environ.get("DISPLAY")
+            and not os.environ.get("WAYLAND_DISPLAY")
+        )
+        if headless_linux or not webbrowser.open(share.resolve().as_uri()):
+            print(f"catalog site: {share}")
+            print("no graphical browser is available on this machine; "
+                  "open the path above in a browser that can reach it")
+            return 0
         print(f"opened your built catalog site: {share}")
         return 0
-    try:
-        tree = _catalog_tree(parser, None)
-    except SystemExit:
-        tree = None
-    shipped = tree / "out" / "site" / "index.html" if tree else None
-    if shipped is not None and shipped.is_file():
-        webbrowser.open(shipped.resolve().as_uri())
-        print(f"opened the shipped example site: {shipped}")
-        print("your own runs: 'solps-reader catalog add <path>', then "
-              "'solps-reader catalog build'")
-        return 0
-    print("error: no catalog site found: build one first "
-          "('solps-reader catalog build'; it seats in "
-          f"{catalog_sources.sources_path().parent / 'out'})",
+    print("error: no built catalog site (your catalog home: "
+          f"{catalog_sources.sources_path().parent}). Build one: "
+          "'solps-reader catalog build' (add runs first with "
+          "'solps-reader catalog add <path>'). To see a catalog built "
+          "from synthetic runs first: 'solps-reader catalog gallery'.",
           file=sys.stderr)
     return 2
 
@@ -713,10 +904,10 @@ def _run_catalog_groups(args: argparse.Namespace) -> int:
     # remedy and exit 2, the refusal doctrine the file's own errors
     # promise
     try:
-        # name the redirected seat whenever the catalog lives away
+        # name the redirected catalog home whenever the catalog lives away
         # from the default share (quota-limited homes): the verbs
         # that read and write here should say WHERE here is
-        if path.parent != catalog_sources.default_share_root():
+        if path.parent.resolve() != catalog_sources.default_share_root().resolve():
             print(f"catalog home: {path.parent} "
                   "(--home / $SOLPS_READER_HOME)")
         if args.command == "add":
@@ -769,7 +960,10 @@ def _print_groups(data: dict) -> None:
         print("  none remembered: 'solps-reader catalog add <path>'")
     for i, entry in enumerate(entries, 1):
         root = Path(entry["path"])
-        if not root.is_dir():
+        present = floor.probe_readable(root, want="dir")
+        if present is None:
+            status = "cannot enter"
+        elif not present:
             status = "absent"
         elif catalog_sources.has_runs(root):
             status = "ok"
@@ -821,7 +1015,10 @@ def _gate_floor() -> None:
     the shared ladder; the refusal names each missing piece with its
     remedy."""
     try:
-        report = floor.check_floor()
+        report = floor.check_floor(share=catalog_sources.floor_share())
+    except floor.UnreadablePathError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from None
     except floor.FloorError as exc:
         raise SystemExit(str(exc)) from None
     if not report.ok:
@@ -829,10 +1026,14 @@ def _gate_floor() -> None:
 
 
 def _run_setup(args: argparse.Namespace) -> int:
-    """The setup verb: the gate's status report, never a refusal
-    alone; plus the run-catalog snapshot line."""
+    """The setup verb: the floor check's status report, never a refusal
+    alone."""
     try:
-        report = floor.check_floor(args.path)
+        report = floor.check_floor(
+            args.path, share=catalog_sources.floor_share())
+    except floor.UnreadablePathError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except floor.FloorError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -842,37 +1043,34 @@ def _run_setup(args: argparse.Namespace) -> int:
     # the install-time fact every later gate and ladder rung reads
     # back (the same doctrine as the askthedocs setup): the floor and
     # the runs ladder resolve the checkout from any directory
-    floor.record_root(report.root)
-    # the builders tree's recorded location, same doctrine: setup run
-    # from the package folder once lets every catalog verb resolve
-    # the tree from any directory afterwards
+    floor.record_root(
+        report.iter_path, share=catalog_sources.floor_share(for_write=True))
+    # the builders tree's recorded location, same doctrine: setup
+    # records the first one it finds, so every catalog verb resolves
+    # the tree from any directory afterwards.  The builders are not
+    # copied into an installed package: an editable install keeps
+    # them beside the package's own file; a plain install leaves them
+    # in the folder pip installed from (pip writes that folder down);
+    # a launch from the package folder shows them under the launch
+    # directory.
     here = Path(__file__).resolve().parents[2] / "catalog"
+    installed_from = catalog_sources.install_folder()
+    beside_install = installed_from / "catalog" if installed_from else None
+    in_checkout = report.iter_path / "tools" / "solps-reader" / "catalog"
     for via, cand in (("beside this install", here),
+                      ("beside the folder pip installed this package "
+                       "from", beside_install),
+                      ("inside the SOLPS-ITER checkout", in_checkout),
                       ("./catalog under the launch directory",
                        Path.cwd() / "catalog"),
                       ("the launch directory itself", Path.cwd())):
-        if (cand / "build_catalog.py").is_file():
-            catalog_sources.record_tree(cand)
-            print(f"catalog builders recorded: {cand} ({via})")
+        if cand is not None and (cand / "build_catalog.py").is_file():
+            if catalog_sources.record_tree(cand):
+                print(f"catalog builders recorded: {cand} ({via})")
             break
 
-    catalog_root = Path(__file__).resolve().parents[2] / "catalog" / "out"
-    index_path = catalog_root / "index.json"
-    if index_path.is_file():
-        try:
-            n_runs = len(json.loads(
-                index_path.read_text(encoding="utf-8"))["runs"])
-        except (ValueError, KeyError, OSError):
-            n_runs = None
-        count = f"{n_runs} runs" if n_runs is not None else "present"
-        print(f"run catalog snapshot: {catalog_root} ({count})")
-        print(f"  site: {catalog_root / 'site' / 'index.html'} "
-              "(open in a browser)")
-    else:
-        print("run catalog snapshot: not found beside this install")
-        print("  (it ships in the repository clone under "
-              "solps-reader/catalog/)")
     print("next: solps-reader ft44 summary <path/to/fort.44>")
+    print("      solps-reader catalog gallery  (build a demo catalog site)")
     print("      solps-mcp                     (the MCP face, gated the "
           "same way)")
     return 0
@@ -935,8 +1133,8 @@ def _field_table(fields) -> list[str]:
 def format_ft44_summary(ft: Ft44, path: str | None = None) -> str:
     """Render a fort.44 overview: header, species, per-field statistics.
 
-    The table's first column is the disambiguated key — the handle
-    ``solps_reader ft44 export --field`` accepts — so repeated field
+    The table's first column is the disambiguated key (the handle
+    ``solps-reader ft44 export --field`` accepts), so repeated field
     names (per-stratum wall tallies) stay individually addressable.
     """
     h = ft.header
@@ -996,18 +1194,31 @@ def _dims_cell(variable) -> str:
 
 def _minmax_cells(variable) -> str:
     """min/max cells for one variable; ``-`` each for text or empty arrays."""
+    if isinstance(variable, NcVarSummary):
+        if not variable.is_numeric or variable.size == 0:
+            return f"{'-':>15}  {'-':>15}"
+        if not variable.has_finite:
+            return f"{'non-finite':>15}  {'non-finite':>15}"
+        return f"{variable.vmin:>15.6e}  {variable.vmax:>15.6e}"
     if variable.data.dtype.kind not in _NUMERIC_KINDS or variable.data.size == 0:
         return f"{'-':>15}  {'-':>15}"
-    return f"{variable.data.min():>15.6e}  {variable.data.max():>15.6e}"
+    finite = variable.data[np.isfinite(variable.data)]
+    if finite.size == 0:
+        return f"{'non-finite':>15}  {'non-finite':>15}"
+    return f"{finite.min():>15.6e}  {finite.max():>15.6e}"
 
 
-def _variable_table(ncf: NcFile) -> list[str]:
+def _variable_table(ncf: NcFile | NcSummary) -> list[str]:
     """Per-variable table: name, dims, dtype, min/max when numeric.
 
     The name column is the handle ``dump --var`` accepts (the file
     order preserved).
     """
-    variables = list(ncf.variables.values())
+    variables = (
+        list(ncf.variables)
+        if isinstance(ncf, NcSummary)
+        else list(ncf.variables.values())
+    )
     name_w = max([len(v.name) for v in variables] + [len("name")])
     dims_w = max([len(_dims_cell(v)) for v in variables] + [len("dims")])
     dtype_w = max([len(str(v.dtype)) for v in variables] + [len("dtype")])
@@ -1023,11 +1234,12 @@ def _variable_table(ncf: NcFile) -> list[str]:
     return lines
 
 
-def format_nc_summary(ncf: NcFile, path: str | None = None) -> str:
+def format_nc_summary(ncf: NcFile | NcSummary, path: str | None = None) -> str:
     """Render a NetCDF overview: dimensions, then the variable table.
 
-    The unlimited dimension prints its header numrecs as the record count
-    (pupynere.py:524-525); files without one simply list fixed lengths.
+    The unlimited dimension prints its header numrecs as the record
+    count (the file header stores it); files without one simply list
+    fixed lengths.
     """
     label = Path(path).name if path else "netCDF"
     out = [f"{label}: {path}" if path else label]
@@ -1225,15 +1437,19 @@ _J_PER_EV = 1.602176634e-19
 _TAIL_FRACTION = 0.1
 _PLATEAU_DRIFT = 1e-3
 _NEAR_DRIFT = 1e-2
+_MIN_TRACE_STEPS = 6
 
 
 def _trace_drift(values: np.ndarray, tail_fraction: float = _TAIL_FRACTION) -> float:
     """Relative tail-vs-head mean shift of a 1-D trace: drift = mean(last k)
-    - mean(first k) over k = max(3, tail_fraction * length), normalized by
-    |mean(all)|; ``inf`` for an all-zero-mean trace.  Shared by the CLI and
-    the run-convergence MCP tool (which passes its own tail fraction)."""
+    - mean(first k) over k = max(3, tail_fraction * length) clamped so the
+    two windows never overlap on short traces, normalized by |mean(all)|;
+    ``inf`` for an all-zero-mean trace.  Shared by the CLI and the
+    run-convergence MCP tool (which passes its own tail fraction)."""
     values = np.asarray(values, dtype=float).ravel()
-    k = max(3, int(values.size * tail_fraction))
+    if values.size < 2:
+        return 0.0
+    k = max(1, min(values.size // 2, max(3, int(values.size * tail_fraction))))
     drift = float(values[-k:].mean() - values[:k].mean())
     m = abs(float(values.mean()))
     return abs(drift) / m if m else float("inf")
@@ -1241,14 +1457,16 @@ def _trace_drift(values: np.ndarray, tail_fraction: float = _TAIL_FRACTION) -> f
 
 def _classify_trace(values: np.ndarray, tail_fraction: float = _TAIL_FRACTION) -> str:
     """Classify one 1-D monitor trace by its tail-vs-head mean shift
-    (see the constant block above — the single definition shared with
-    the run-convergence MCP tool, so the two faces never disagree).
-    A trace carrying non-finite values classifies as ``non-finite``:
-    the drift statistic is meaningless there, and silence would read
-    as a verdict."""
+    (see the constant block above; the single definition shared with
+    the run-convergence MCP tool and the catalog builder, so all three
+    faces never disagree).  A trace carrying non-finite values
+    classifies as ``non-finite``; one with fewer than six steps
+    classifies as ``too-short``."""
     values = np.asarray(values, dtype=float).ravel()
     if values.size and not np.isfinite(values).all():
         return "non-finite"
+    if values.size < _MIN_TRACE_STEPS:
+        return "too-short"
     if float(values.max() - values.min()) == 0.0:
         return "constant"
     rel = _trace_drift(values, tail_fraction)
@@ -1259,12 +1477,39 @@ def _classify_trace(values: np.ndarray, tail_fraction: float = _TAIL_FRACTION) -
     return "evolving"
 
 
+def _rollup_verdict(active_classes: Sequence[str]) -> str:
+    """Roll up per-monitor classifications of active traces into one
+    run-level verdict.  Shared by the CLI report, the MCP tool, and the
+    catalog manifest builder so all three faces agree."""
+    if not active_classes:
+        return "static"
+    if any(c == "non-finite" for c in active_classes):
+        return "non-finite"
+    if all(c == "too-short" for c in active_classes):
+        return "too-short"
+    if any(c == "evolving" for c in active_classes):
+        return "evolving"
+    if any(c == "near-plateau" for c in active_classes):
+        return "near-plateau"
+    return "plateaued"
+
+
+def _time_bases(names: Sequence[str]) -> list[str]:
+    """Return the time-axis trace names in ``names`` (only ``timesa``).
+
+    Shared by the CLI report, the run-convergence MCP tool, and the
+    catalog manifest builder so all three faces exclude the same time
+    base from the active monitor set regardless of its values.
+    """
+    return [n for n in names if n == "timesa"]
+
+
 def _convergence_lines(ncf: NcFile, tag: str) -> list[str]:
     """Report lines for one run's b2time.nc, tagged A or B.
 
     Every numeric 1-D record variable is classified (the same candidates
-    ``nc plot`` draws); strictly-monotonic time bases (``timesa``) report
-    honestly as evolving — a physicist reads the name and understands.
+    ``nc plot`` draws); the time base (``timesa``) is excluded from the
+    active monitor counts and verdict and named on its own line.
     """
     names = [
         n
@@ -1275,29 +1520,39 @@ def _convergence_lines(ncf: NcFile, tag: str) -> list[str]:
     if not names:
         return [f"{'convergence':<{_LABEL_W}}{tag}: no numeric 1-D traces"]
     classes = {n: _classify_trace(np.asarray(ncf.variable(n).data)) for n in names}
-    counts = {c: sum(1 for v in classes.values() if v == c) for c in
-              ("plateaued", "near-plateau", "evolving", "constant", "non-finite")}
+    time_bases = _time_bases(names)
+    tb_set = set(time_bases)
+    active = [classes[n] for n in names
+              if n not in tb_set and classes[n] != "constant"]
+    counts = {c: sum(1 for v in active if v == c) for c in
+              ("plateaued", "near-plateau", "evolving",
+               "non-finite", "too-short")}
+    verdict = _rollup_verdict(active)
     lead = (
-        f"{tag}: {counts['plateaued']} plateaued, {counts['near-plateau']} "
-        f"near-plateau, {counts['evolving']} evolving"
+        f"{tag}: {verdict} ({counts['plateaued']} plateaued, "
+        f"{counts['near-plateau']} near-plateau, {counts['evolving']} evolving"
         + (f", {counts['non-finite']} non-finite" if counts["non-finite"] else "")
-        + f" (tail {int(_TAIL_FRACTION * 100)}% of {ncf.num_records} records; "
+        + (f", {counts['too-short']} too-short" if counts["too-short"] else "")
+        + f"; tail {int(_TAIL_FRACTION * 100)}% of {ncf.num_records} records; "
         f"{_PLATEAU_DRIFT:g}/{_NEAR_DRIFT:g} thresholds)"
     )
     lines = [f"{'convergence':<{_LABEL_W}}{lead}"]
     flagged = {
-        c: [n for n, v in classes.items() if v == c]
-        for c in ("evolving", "near-plateau", "constant", "non-finite")
-        if any(v == c for v in classes.values())
+        c: [n for n, v in classes.items() if n not in tb_set and v == c]
+        for c in ("evolving", "near-plateau", "constant",
+                  "non-finite", "too-short")
+        if any(n not in tb_set and v == c for n, v in classes.items())
     }
     for klass, flagged_names in flagged.items():
         lines.append(f"{'':<{_LABEL_W}}{tag}: {klass}: " + ", ".join(flagged_names))
+    if time_bases:
+        lines.append(f"{'':<{_LABEL_W}}{tag}: time-base: " + ", ".join(time_bases))
     return lines
 
 
-#: The static comparison catalog: (key, unit), . The core 2-D
-#: state records a divertor comparison looks at first — temperatures,
-#: electron density, potential — plus the per-species ``na`` entries
+#: The static comparison catalog: (key, unit). The core 2-D
+#: state records a divertor comparison looks at first (temperatures,
+#: electron density, potential) plus the per-species ``na`` entries
 #: appended in species order by ``_run_state_diff``.  Interior cells
 #: only (the guard ring is solver bookkeeping, not physics); ``te``/
 #: ``ti`` are converted joules -> eV, ``ne``/``na``/``po`` are plotted
@@ -1338,10 +1593,10 @@ def _diff_precheck(
 
     Two states are comparable only when they describe the same grid
     (guard box, i.e. the same interior nx,ny) and the same species set
-    (the four numeric records — b2fstate's only species identity,
-    ). Regridding is a non-goal, so a mismatch is a usage
-    error (exit 2), not a result.  Version or run-label differences are
-    provenance notes: the diff proceeds (records are matched by name).
+    (the four numeric records, b2fstate's only species identity).
+    Regridding is a non-goal, so a mismatch is a usage error (exit 2),
+    not a result.  Version or run-label differences are provenance
+    notes: the diff proceeds (records are matched by name).
     """
     if st_a.grid_shape != st_b.grid_shape:
         parser.exit(
@@ -1420,8 +1675,8 @@ def _diff_figure(
 
     A and B share one color scale so the eye compares like with like; the
     difference panel uses a diverging colormap on symmetric limits so
-    zero difference reads as neutral. R-Z mode reuses the 
-    per-cell-quad approach: interior cells drawn from their OWN four
+    zero difference reads as neutral. R-Z mode reuses the per-cell-quad
+    approach: interior cells drawn from their OWN four
     corners in perimeter order 0,1,3,2 (the stored order crosses the
     quad), guard ring skipped, equal aspect.  Index mode mirrors
     ``ft44 plot`` (cells on integer coordinates, flat shading).
@@ -1433,11 +1688,32 @@ def _diff_figure(
 
     label = f"{key} ({unit})" if unit else key
     diff = data_b - data_a
-    vmin = float(min(data_a.min(), data_b.min()))
-    vmax = float(max(data_a.max(), data_b.max()))
+    finite_a = data_a[np.isfinite(data_a)]
+    finite_b = data_b[np.isfinite(data_b)]
+    if finite_a.size and finite_b.size:
+        vmin = float(min(finite_a.min(), finite_b.min()))
+        vmax = float(max(finite_a.max(), finite_b.max()))
+    elif finite_a.size:
+        vmin, vmax = float(finite_a.min()), float(finite_a.max())
+    elif finite_b.size:
+        vmin, vmax = float(finite_b.min()), float(finite_b.max())
+    else:
+        vmin, vmax = -1.0, 1.0
     if vmin == vmax:  # constant on both sides: give the scale a floor
         vmin, vmax = vmin - 1.0, vmax + 1.0
-    dlim = max(float(np.abs(diff).max()), 1e-30)
+    finite_diff = diff[np.isfinite(diff)]
+    dlim = (max(float(np.abs(finite_diff).max()), 1e-30)
+            if finite_diff.size else 1.0)
+
+    polys = None
+    if gmtry is not None:
+        crx = np.asarray(gmtry["crx"], dtype=float)[2:nx + 2, 2:ny + 2]
+        cry = np.asarray(gmtry["cry"], dtype=float)[2:nx + 2, 2:ny + 2]
+        # Perimeter order 0,1,3,2: the stored k-order crosses the
+        # quad (verified on real geometry).
+        polys = np.stack([crx, cry], axis=-1)[
+            ..., [0, 1, 3, 2], :
+        ].reshape(-1, 4, 2)
 
     fig, axes = plt.subplots(
         1, 3, figsize=(13.5, 5.4), layout="constrained"
@@ -1463,17 +1739,6 @@ def _diff_figure(
         else:
             from matplotlib.collections import PolyCollection
 
-            crx = np.asarray(gmtry.fields["crx"], dtype=float)[
-                2:nx + 2, 2:ny + 2
-            ]
-            cry = np.asarray(gmtry.fields["cry"], dtype=float)[
-                2:nx + 2, 2:ny + 2
-            ]
-            # Perimeter order 0,1,3,2 — the stored k-order crosses the
-            # quad (verified on real geometry).
-            polys = np.stack([crx, cry], axis=-1)[
-                ..., [0, 1, 3, 2], :
-            ].reshape(-1, 4, 2)
             mesh = PolyCollection(
                 polys,
                 array=data.ravel(),
@@ -1494,7 +1759,7 @@ def _diff_figure(
         suptitle += "\n" + annotation
     fig.suptitle(suptitle, fontsize=10)
     if gmtry is not None:
-        fig.set_constrained_layout_pads(h_pad=0.08)
+        fig.get_layout_engine().set(h_pad=0.08)
     return fig
 
 
@@ -1545,7 +1810,8 @@ def _run_state_diff(parser: argparse.ArgumentParser, args) -> int:
             parser.exit(2, f"solps-reader: {path}: {exc}\n")
     st_a, st_b = states
 
-    report = [f"state diff: A {args.file_a} -> B {args.file_b}"]
+    name_a, name_b = args.names if args.names else (args.file_a, args.file_b)
+    report = [f"state diff: A {name_a} -> B {name_b}"]
     report.extend(_diff_precheck(parser, st_a, st_b, args))
 
     gmtry = None
@@ -1580,7 +1846,7 @@ def _run_state_diff(parser: argparse.ArgumentParser, args) -> int:
             ]
         else:
             try:
-                ncf = load_nc(path)
+                ncf = load_nc(path, max_ndim=1)
             except NcFormatError as exc:
                 parser.exit(2, f"solps-reader: {exc}\n")
             lines = _convergence_lines(ncf, tag)
@@ -1588,8 +1854,16 @@ def _run_state_diff(parser: argparse.ArgumentParser, args) -> int:
         leads[tag] = lines[0][_LABEL_W:]  # text past the label column
     report.extend(convergence)
 
-    slices_a = _catalog_slices(st_a)
-    slices_b = _catalog_slices(st_b)
+    try:
+        slices_a = _catalog_slices(st_a)
+    except KeyError as exc:
+        msg = exc.args[0] if exc.args else str(exc)
+        parser.exit(2, f"solps-reader: {args.file_a}: {msg}\n")
+    try:
+        slices_b = _catalog_slices(st_b)
+    except KeyError as exc:
+        msg = exc.args[0] if exc.args else str(exc)
+        parser.exit(2, f"solps-reader: {args.file_b}: {msg}\n")
     catalog = list(_DIFF_CATALOG)
     # Per-species na entries join the static catalog in species order,
     # slotted after ne so the deck reads te, ti, ne, na_0..., po.
@@ -1615,18 +1889,22 @@ def _run_state_diff(parser: argparse.ArgumentParser, args) -> int:
     for key, unit in catalog:
         data_a, data_b = slices_a[key], slices_b[key]
         report.append(_stat_row(key, unit, data_a, data_b))
-        fig = _diff_figure(
-            key,
-            unit,
-            data_a,
-            data_b,
-            title_a=Path(args.file_a).name,
-            title_b=Path(args.file_b).name,
-            gmtry=gmtry,
-            nx=st_a.nx,
-            ny=st_a.ny,
-            annotation=annotation,
-        )
+        try:
+            fig = _diff_figure(
+                key,
+                unit,
+                data_a,
+                data_b,
+                title_a=Path(args.file_a).name,
+                title_b=Path(args.file_b).name,
+                gmtry=gmtry,
+                nx=st_a.nx,
+                ny=st_a.ny,
+                annotation=annotation,
+            )
+        except KeyError as exc:
+            msg = exc.args[0] if exc.args else str(exc)
+            parser.exit(2, f"solps-reader: {args.geometry}: {msg}\n")
         try:
             fig.savefig(out_dir / f"{key}.png", dpi=_PLOT_DPI)
         except OSError as exc:
@@ -1684,7 +1962,7 @@ def _resolve_field(
         else:
             hint = (
                 f"no similar field names; "
-                f"`solps_reader {family} summary {args.file}` lists all "
+                f"`solps-reader {family} summary {args.file}` lists all "
                 f"{len(ft.fields)} keys"
             )
         parser.exit(2, f"solps-reader: {args.file}: no field {args.field!r}; {hint}\n")
@@ -1741,7 +2019,12 @@ def _run_export(
     return 0
 
 
-def _run_nc_dump(parser: argparse.ArgumentParser, ncf: NcFile, args) -> int:
+def _run_nc_dump(
+    parser: argparse.ArgumentParser,
+    ncf: NcFile,
+    args,
+    all_names: list[str] | None = None,
+) -> int:
     """Execute ``nc dump`` against an already-parsed file.
 
     Exports one variable as npz under its own name.  Unlike the ft44/46
@@ -1753,18 +2036,23 @@ def _run_nc_dump(parser: argparse.ArgumentParser, ncf: NcFile, args) -> int:
     try:
         variable = ncf.variable(args.var)
     except KeyError:
-        # NetCDF names are C identifiers — plain substring containment
+        # NetCDF names are C identifiers: plain substring containment
         # suffices (no Fortran padding like the fort.44/46 keys).
-        matches = [n for n in ncf.keys() if args.var in n]
+        names = all_names if all_names is not None else ncf.keys()
+        matches = [n for n in names if args.var in n]
         if matches:
             hint = "did you mean: " + ", ".join(matches)
         else:
             hint = (
                 f"no similar variable names; "
-                f"`solps_reader nc summary {args.file}` lists all "
-                f"{len(ncf.variables)} names"
+                f"`solps-reader nc summary {args.file}` lists all "
+                f"{len(names)} names"
             )
-        parser.exit(2, f"solps-reader: {args.file}: no variable {args.var!r}; {hint}\n")
+        parser.exit(
+            2,
+            f"solps-reader: {args.file}: no variable {args.var!r}; {hint}. "
+            f"{NEWER_READER}\n",
+        )
     try:
         with open(args.output, "wb") as fh:
             np.savez(fh, **{variable.name: variable.data})
@@ -1838,15 +2126,21 @@ def _nc_plot_figure(ncf: NcFile, traces: list[str], path: str):
     return fig
 
 
-def _run_nc_plot(parser: argparse.ArgumentParser, ncf: NcFile, args) -> int:
+def _run_nc_plot(
+    parser: argparse.ArgumentParser,
+    ncf: NcFile,
+    args,
+    total_vars: int | None = None,
+) -> int:
     """Execute ``nc plot`` against an already-parsed file."""
     traces = _nc_traces(ncf)
     if ncf.record_dimension is None or not traces:
+        nvars = total_vars if total_vars is not None else len(ncf.variables)
         parser.exit(
             2,
             f"solps-reader: {args.file}: no numeric 1-D variables along an "
-            f"unlimited dimension to plot; `solps_reader nc summary {args.file}` "
-            f"lists all {len(ncf.variables)} variables\n",
+            f"unlimited dimension to plot; `solps-reader nc summary {args.file}` "
+            f"lists all {nvars} variables\n",
         )
     fig = _nc_plot_figure(ncf, traces, args.file)
     try:
@@ -1879,7 +2173,7 @@ def _ft44_plot_figure(ft: Ft44, field, gmtry=None):
     With a :class:`~solps_reader.gmtry.B2fgmtry`, the field is painted on
     physical R-Z coordinates as one quadrilateral per cell, drawn directly
     from the four stored ``crx``/``cry`` corners (guard box, shape
-    (nx+2, ny+2, 4) — ). Per-cell polygons, not an inferred
+    (nx+2, ny+2, 4)). Per-cell polygons, not an inferred
     edge grid: around the X-point R is not monotonic along a flux ring
     (physically correct for a tokamak edge grid), so matplotlib's
     center-based ``shading="nearest"`` misguesses cell edges there (it
@@ -1899,6 +2193,11 @@ def _ft44_plot_figure(ft: Ft44, field, gmtry=None):
     nx, ny = ft.header.nx, ft.header.ny
     label = field.name.strip()
 
+    crx = cry = None
+    if gmtry is not None:
+        crx = np.asarray(gmtry["crx"], dtype=float)[2:nx + 2, 2:ny + 2]
+        cry = np.asarray(gmtry["cry"], dtype=float)[2:nx + 2, 2:ny + 2]
+
     # layout="constrained" + suptitle: set_aspect("equal") shrinks the AXES
     # BOX itself (adjustable="box"), so any ax title wider than the narrow
     # box overflows it into the colorbar and its offset text; the suptitle
@@ -1916,8 +2215,6 @@ def _ft44_plot_figure(ft: Ft44, field, gmtry=None):
     else:
         from matplotlib.collections import PolyCollection
 
-        crx = np.asarray(gmtry.fields["crx"], dtype=float)[2:nx + 2, 2:ny + 2]
-        cry = np.asarray(gmtry.fields["cry"], dtype=float)[2:nx + 2, 2:ny + 2]
         # Corner order in the file is NOT a polygon perimeter: k = (radial
         # inner, poloidal i), (inner, i+1), (outer, i), (outer, i+1) — pairs
         # k0~k2 and k1~k3 nearly coincide (verified on ITER_2275; k2 == the
@@ -1970,7 +2267,11 @@ def _run_ft44_plot(parser: argparse.ArgumentParser, ft: Ft44, args) -> int:
                 f"{ft.header.nx}x{ft.header.ny} (+2 guard cells expected)\n",
             )
 
-    fig = _ft44_plot_figure(ft, field, gmtry=gmtry)
+    try:
+        fig = _ft44_plot_figure(ft, field, gmtry=gmtry)
+    except KeyError as exc:
+        msg = exc.args[0] if exc.args else str(exc)
+        parser.exit(2, f"solps-reader: {args.geometry}: {msg}\n")
     try:
         from matplotlib import pyplot as plt
 
@@ -2063,7 +2364,8 @@ def _run_plasma_field(parser: argparse.ArgumentParser, pl: B2fplasma,
     try:
         arr = pl[args.name]
     except KeyError as exc:
-        parser.exit(2, f"solps-reader: {args.file}: {exc}\n")
+        msg = exc.args[0] if exc.args else str(exc)
+        parser.exit(2, f"solps-reader: {args.file}: {msg}\n")
     shape = "x".join(str(d) for d in arr.shape) or "scalar"
     out = [
         f"{args.name}: shape ({shape})",
@@ -2097,17 +2399,24 @@ def _run_plasma_export(parser: argparse.ArgumentParser, pl: B2fplasma,
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for the ``solps_reader`` console script."""
+    """Entry point for the ``solps-reader`` console script."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.family is None:
         parser.print_help()
         return 0
-    if args.family == "catalog":
-        # the one catalog-root redirect (quota-limited home
-        # filesystems), set OR cleared per invocation so no stale
-        # override leaks into the next in-process caller
-        catalog_sources.set_catalog_root(getattr(args, "home", None))
+    # the one home redirect (quota-limited home filesystems), set OR
+    # cleared per invocation so no stale override leaks into the next
+    # in-process caller
+    catalog_sources.set_catalog_root(getattr(args, "home", None))
+    if args.family == "catalog" and args.command is not None:
+        # a catalog home under a folder that cannot be entered is named
+        # once here, before any verb probes it
+        try:
+            catalog_sources.check_readable_home()
+        except catalog_sources.SourcesError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     if args.family == "setup":
         return _run_setup(args)
     # the remembered-group verbs edit a share file, not analysis —
@@ -2126,9 +2435,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command is None:
             parser.error("catalog: a command is required "
                          "(build, add, remove, move, list, compare, "
-                         "gallery, open)")
+                         "gallery, recut, open)")
         if args.command == "gallery":
             return _run_catalog_gallery(parser, args)
+        if args.command == "recut":
+            return _run_catalog_recut(parser, args)
         return _run_catalog_build(parser, args)
     if args.family == "ft44":
         try:
@@ -2156,17 +2467,30 @@ def main(argv: list[str] | None = None) -> int:
         return _run_export(parser, ft, args, "ft46", "fort.46")
     if args.family == "nc":
         try:
-            ncf = load_nc(args.file)
+            if args.command == "summary":
+                summary = summarize_nc(args.file)
+                print(format_nc_summary(summary, path=args.file), end="")
+                return 0
+            if args.command == "plot":
+                ncf = load_nc(args.file, max_ndim=1)
+                total_vars = (
+                    len(nc_variable_names(args.file))
+                    if ncf.record_dimension is None or not _nc_traces(ncf)
+                    else None
+                )
+                return _run_nc_plot(parser, ncf, args, total_vars=total_vars)
+            ncf = load_nc(args.file, variables=[args.var])
+            all_names = (
+                nc_variable_names(args.file)
+                if args.var not in ncf.variables
+                else None
+            )
+            return _run_nc_dump(parser, ncf, args, all_names=all_names)
         except NcFormatError as exc:
-            # load_nc wraps every open/parse failure (missing file, bad
-            # magic, broken header) with the path already in the message.
+            # load_nc / summarize_nc wrap every open/parse failure (missing
+            # file, bad magic, broken header) with the path already in the
+            # message.
             parser.exit(2, f"solps-reader: {exc}\n")
-        if args.command == "summary":
-            print(format_nc_summary(ncf, path=args.file), end="")
-            return 0
-        if args.command == "plot":
-            return _run_nc_plot(parser, ncf, args)
-        return _run_nc_dump(parser, ncf, args)
     if args.family == "state":
         if args.command == "diff":
             return _run_state_diff(parser, args)
@@ -2195,3 +2519,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             pl.close()
     raise AssertionError(f"unhandled family {args.family!r}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

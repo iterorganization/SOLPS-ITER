@@ -1,8 +1,12 @@
-# regenerables — pip and pytest recreate these on every install/run;
+# regenerables - pip and pytest recreate these on every install/run;
 # ignored here (not only at the repo root) so the rule travels with
-# the folder and no clone's status ever dirties. Root-anchored: the
-# certified web client under web/build is a committed artifact.
+# the folder and no clone's status ever dirties. The web client's
+# certified copy is the packaged one under src/askthedocs/web; the
+# toolchain output and caches below are regenerable (the copy script
+# vendors fresh output into the package).
 /build/
+/web/build/
+/web/.svelte-kit/
 *.egg-info/
 __pycache__/
 *.pyc
@@ -10,3 +14,9 @@ __pycache__/
 .DS_Store
 
 /web/node_modules/
+
+# the SOLPS-ITER repository's root .gitignore ignores every lib/
+# directory; this package tracks one (the web client's source
+# library), and the exception lives here so it travels with the
+# folder: no rename of a parent folder can silently untrack it
+!web/src/lib/

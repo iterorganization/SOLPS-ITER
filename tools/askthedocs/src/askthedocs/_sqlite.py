@@ -7,7 +7,8 @@ FTS5 is a compile-time option of SQLite, so some cluster Pythons are
 built against an SQLite without it, and installing a different
 Python needs an administrator.  The wheel needs none: it lands in
 the virtual environment like any package.  The package depends on it
-automatically on Linux x86_64; elsewhere the validation layers
+automatically on Linux x86_64 up to Python 3.14 (its wheels stop
+there); elsewhere, and on 3.15 and newer, the validation layers
 refuse with the remedy named.
 """
 from __future__ import annotations

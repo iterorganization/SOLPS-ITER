@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
-"""Wall-loading figure (catalog v0.1,) — the v0 view, SI-honest axes.
+"""Wall-loading figure: the stratum bars on an SI-honest axis.
 
-v0 drew the stratum bars against an axis labelled "total power loading
-(raw EIRENE tally)".  Both halves of that label were wrong (,
-catalog/FORMATS.md): the bar values are a particle-flux sum (wldpp +
-wldpa + wldpm, s-1) — wldpeb (W) cannot share the axis — and the
-tallies are already SI per-element rates/powers (solps.tex :5064-5067).
-This generator keeps v0's layout but plots the s-1 channels only,
-labels the axis in s-1, and annotates each bar with the derived
+The bar values are a particle-flux sum (wldpp + wldpa + wldpm, s-1);
+wldpeb (W) cannot share the axis, and the tallies are SI per-element
+rates/powers (solps.tex :5064-5067).  The figure plots the s-1 channels
+only, labels the axis in s-1, and annotates each bar with the derived
 per-area density (flux / wlarea, solps.tex :5082).
 
-Deterministic: Agg backend, fixed size/dpi, PNG metadata stripped —
-byte-identical across runs on the same matplotlib (verified by running
-twice and cmp-ing during ; not yet wired into check_catalog.sh —
-owns the figure pipeline from here).
+Deterministic: Agg backend, fixed size/dpi, PNG metadata stripped, so
+two runs on one machine and one matplotlib give the same bytes.  The
+catalog check paints the figures through the wall gate of the
+manifests and counts them in its third step.
 
-the wall gate (2026-09-29): the RUN set is DERIVED, not tabulated — the
-per-slug RUNS table is RETIRED.  Every run carrying a fort.44 wall
-section is gate-attempted (build_manifests.wall_gate_outcome, the same
-gate whose outcome the manifest records); a PASS paints, every other
-outcome prints as an honest skip (never paint unverified
-geometry — the gate is the only painter's license).  Build order:
-figures -> manifests -> site.
+The wall gate: the RUN set is DERIVED, not tabulated.  Every run
+carrying a fort.44 wall section is gate-attempted
+(build_manifests.wall_gate_outcome, the same gate whose outcome the
+manifest records); a PASS paints, every other outcome prints as an
+honest skip (unverified geometry is never painted: the gate is the
+only painter's license).  Build order: figures -> manifests -> site.
 
 Run with the SOLPS-Reader venv interpreter (house rule):
     ../.venv/bin/python build_wall_figure.py
@@ -41,14 +37,14 @@ from solps_reader.ft44 import read_ft44
 
 import runs_source
 from build_manifests import (
-    DECK_DIR, find_run_dirs, wall_gate_outcome,
+    find_run_dirs, wall_gate_outcome,
 )
-from f30_mesh import ITER_SURFACES, read_fort30, torus_factor
+from f30_mesh import ITER_SURFACES, read_fort30
 
 HERE = Path(__file__).resolve().parent
 FIGURES = HERE / "figures"
 
-TYPE_COLORS = {1: "#0969da", -3: "#d1850c"}   # physical / virtual (v0 palette)
+TYPE_COLORS = {1: "#0969da", -3: "#d1850c"}   # physical / virtual
 GREY = "#9aa4b2"
 SURF_COLORS = {           # density colormap anchors: min..max log density
     "cmap": "YlOrRd",
@@ -65,7 +61,7 @@ def make_figure(run_dir: Path, title_machine: str, fort30: Path | None = None):
     """Return (fig, eb_total) for one run's fort.44 wall section.
 
     With fort30 (the baserun mesh exchange file), the loaded stratum
-    segments are painted at their real coordinates (v1 view):
+    segments are painted at their real coordinates:
     the EIRENE standard mesh reconstructed per f30_mesh.py, area-gate
     verified against wlarea on this run family.
     """
@@ -159,9 +155,9 @@ def make_figure(run_dir: Path, title_machine: str, fort30: Path | None = None):
         values.append(float(part[i]))
         colors.append(TYPE_COLORS.get(t, GREY))
     y = np.arange(len(rows))
-    pos = [yi for yi, v in zip(y, values) if v > 0]
-    val = [v for v in values if v > 0]
-    col = [c for c, v in zip(colors, values) if v > 0]
+    pos = [yi for yi, v in zip(y, values) if math.isfinite(v) and v > 0]
+    val = [v for v in values if math.isfinite(v) and v > 0]
+    col = [c for c, v in zip(colors, values) if math.isfinite(v) and v > 0]
     if not val:
         raise ValueError(
             "no positive particle flux on any surface: nothing to plot "
@@ -174,7 +170,9 @@ def make_figure(run_dir: Path, title_machine: str, fort30: Path | None = None):
     # figure edge; stretching the log axis to fit it inside instead
     # wasted three decades of empty axis).
     annots = []
-    for yi, v, i in zip(pos, val, [r for r, v in zip(rows, values) if v > 0]):
+    for yi, v, i in zip(
+            pos, val,
+            [r for r, v in zip(rows, values) if math.isfinite(v) and v > 0]):
         area = float(w.wlarea[i]) if w.wlarea is not None else 0.0
         dens = v / area if area > 0 else float("nan")
         annots.append(ax_bar.text(
@@ -184,14 +182,14 @@ def make_figure(run_dir: Path, title_machine: str, fort30: Path | None = None):
     ax_bar.set_yticks(y, labels, fontsize=8)
     ax_bar.invert_yaxis()
     ax_bar.set_xscale("log")
-    ax_bar.set_xlim(1e20, 4 * max(val))
+    ax_bar.set_xlim(min(1e20, min(val) * 0.3), 4 * max(val))
     ax_bar.set_xlabel("particle flux to segment: wldpp + wldpa + wldpm "
                       "[s⁻¹]  (impinging ions + net-emitted neutrals)",
                       fontsize=9)
     ax_bar.set_title("Stratum-segment particle loading (SI)", fontsize=10)
     ax_bar.text(0.0, -0.20,
-                "tallies are per-element SI rates (solps.tex :5064-5067, "
-                "catalog/FORMATS.md);\n"
+                "tallies are per-element SI rates "
+                "(solps.tex :5064-5067);\n"
                 "wldpeb (emitted power, W) is a different quantity, "
                 "excluded from the bars\n"
                 f"; run total {eb_total:.2e} W; areas from wlarea "
@@ -226,7 +224,7 @@ def make_figure(run_dir: Path, title_machine: str, fort30: Path | None = None):
 
 def figure_plan(groups: list[dict] | None = None
                 ) -> list[tuple[Path, Path, str, dict]]:
-    """the wall gate DERIVED figure set (the RUNS table is retired): every run
+    """The wall gate DERIVED figure set: every run
     carrying a fort.44 wall section, each with its gate outcome — the
     same single-sourced gate (build_manifests.wall_gate_outcome) whose
     verdict the manifest records.  main() paints exactly the verdict
@@ -271,6 +269,7 @@ def main() -> None:
         # fort.30); the reader wants the file itself, under this
         # group's root
         fig = make_figure(run_dir, rel.parts[0], root / outcome["mesh"])
+        FIGURES.mkdir(parents=True, exist_ok=True)
         out = FIGURES / f"{slug}.png"
         fig.savefig(out, metadata={"Software": None})
         plt.close(fig)

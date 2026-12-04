@@ -1,28 +1,69 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "askthedocs"
 description = "Searchable knowledge layer over the SOLPS-ITER documentation corpus"
 # the version lives ONLY in src/askthedocs/__init__.py (single
-# authority; runtime faces import it) and is pulled in below — a
+# authority; runtime faces import it) and is pulled in below. A
 # second hand-written stamp here is one forgotten edit from drift.
 dynamic = ["version"]
 requires-python = ">=3.10"
+license = "EUPL-1.1"
+# the license and the notices of the web client's third-party fonts
+# travel inside the wheel (its dist-info licenses folder); the
+# client's own 24 files are not touched
+license-files = ["LICENSE.md", "web/THIRD-PARTY-NOTICES.md"]
 authors = [{ name = "Alfonso Sacco" }]
 classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Physics",
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: European Union Public Licence 1.1 (EUPL 1.1)",
 ]
+# the base install is the index and the terminal: extraction, the
+# data layer, and the cluster FTS5 fallback.  The web service stack
+# is the [web] extra, the agent face is the [mcp] extra (each face
+# refuses loudly with its install remedy when its extra is absent);
+# the cryptography line travels with [mcp] because only the MCP
+# stack pulls cryptography in.
 dependencies = [
+    "pypdf==6.18.0",  # exact: extraction is pypdf-sensitive (field-found 2026-11-01: 6.21.4 reclassifies CPP_2006.pdf and thins three manuals; byte-reproducible stores need the exact extractor)
+    # pypdf decodes the fonts embedded in a PDF through fontTools
+    # whenever it can import it, and reads a document otherwise without
+    # it (words cut, signs wrong, sentences split).  The package brings
+    # the library, so that no other package in the installation decides
+    # how it reads.
+    "fonttools>=4.22",
+    # FTS5 fallback for cluster Pythons built against an SQLite without
+    # the extension (a compile-time option of SQLite, not a pip package;
+    # no administrator can fix the system Python).  pysqlite3-binary
+    # ships a complete SQLite with FTS5 as a plain wheel, used ONLY when
+    # the stdlib binding fails the FTS5 probe (src/askthedocs/_sqlite.py).
+    # Its wheels stop at Python 3.14 (manylinux x86_64, cp38 to cp314, no
+    # source archive; read on PyPI 2026-12-02), so the line is asked for
+    # on Linux x86_64 only up to 3.14: asked for on 3.15, the whole
+    # install stops at resolution.  On 3.15 and newer the probe decides,
+    # and a Python without FTS5 gets the named-remedy refusal, as on
+    # every other platform
+    "pysqlite3-binary>=0.5.4,<0.6; platform_system == 'Linux' and platform_machine == 'x86_64' and python_version < '3.15'",
+]
+
+[project.optional-dependencies]
+web = [
     "fastapi>=0.141",
+    # FastAPI 0.165.1 asks for opentelemetry-api with no upper bound and
+    # calls its logger with positional arguments that 1.46.0 (on PyPI
+    # 2026-12-04 17:20 UTC) no longer takes: every request of the service
+    # answers 500 (measured from a fresh install that night; 1.45.3 is
+    # green on both Pythons).  Capped until FastAPI adapts: delete this
+    # line then.
+    "opentelemetry-api<1.46",
     "pydantic>=2.13",
     "starlette>=1.7",
     "uvicorn>=0.53",
-    "pypdf==6.18.0",  # exact: extraction is pypdf-sensitive (field-found 2026-11-01: 6.21.4 reclassifies CPP_2006.pdf and thins three manuals — byte-reproducible stores need the exact extractor)
+]
+mcp = [
     "mcp>=2.2",
     # mcp's auth extra pulls cryptography transitively; capped below 49,
     # and ONLY on x86_64 macOS (Rosetta Python included): the one platform
@@ -35,19 +76,9 @@ dependencies = [
     # older lines (six remain, in certificate paths nothing here calls).
     # Delete this line when the Intel Macs retire.
     "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
-    # FTS5 fallback for cluster Pythons built against an SQLite without
-    # the extension (a compile-time option of SQLite, not a pip package;
-    # no administrator can fix the system Python).  pysqlite3-binary
-    # ships a complete SQLite with FTS5 as a plain wheel, used ONLY when
-    # the stdlib binding fails the FTS5 probe (src/askthedocs/_sqlite.py);
-    # wheels exist for exactly this marker (manylinux x86_64, cp38-cp314,
-    # verified on PyPI 2026-11-17), so the dependency resolves nowhere
-    # else and other platforms keep the named-remedy refusal
-    "pysqlite3-binary>=0.5.4,<0.6; platform_system == 'Linux' and platform_machine == 'x86_64'",
 ]
-
-[project.optional-dependencies]
-test = ["pytest"]
+# the suite exercises every face, so the test extra pulls them all in
+test = ["pytest", "askthedocs[web,mcp]"]
 
 [project.scripts]
 askthedocs = "askthedocs.cli:main"

@@ -18,13 +18,13 @@ Recorded decks (``--recorded``) — the comparisons the user recorded via
 ``catalog compare A B`` sit in the sources file; each side resolves
 through the catalog groups.  A side no group provides, a missing
 b2fstate, or a grid/species mismatch is a NAMED skip (never a failed
-build); the deck lands under <seat>/figures/compare/<pair>__diff/.
+build); the deck lands under <out tree>/figures/compare/<pair>__diff/.
 
-Seating: the EXAMPLES' family decks are committed tree content
-(figures/, the maintainer's byte-pinned set); everything a user build
-generates — user-group family decks and every recorded pair — seats
-under ``--seat-out PATH``/figures/ (the CLI passes the build's own
-seat), never the checkout.
+Placement: every generated deck, family decks of ANY group, examples
+included, and every recorded pair, is a build artifact and lands
+under ``--out PATH``/figures/ (the CLI passes the build's own out
+tree, the gate this tree's out/), never the checkout.  Nothing is
+committed: the tree ships no deck bytes.
 
 No --b2time-a/b flags: the 2588 pair's A side is ramping_drifts, whose
 b2time.nc is the 2.44 GB over-guard file — with the flags omitted the
@@ -33,10 +33,10 @@ python reader never touches it.  Uniform across families, so no guard
 branch lives here.  No --geometry either — the measurements and
 determinism proofs are on the index-grid form.
 
-Determinism: byte-identical regenerations of ALL deck files (incl.
-diff_summary.txt) were verified by cmp during ; the PNGs keep the
-matplotlib tEXt chunk (acceptable — decks are staged, hash-pinned
-artifacts and stage-1 rebuilds happen in this one venv, FORMATS.md).
+Determinism: two builds in one environment give the same bytes for
+every deck file, diff_summary.txt included.  The PNGs keep the
+matplotlib tEXt chunk (decks are staged, hash-pinned artifacts, and
+the check rebuilds in the same environment).
 
 Build order: run this BEFORE build_manifests.py — the comparisons block
 in index.json inventories the deck; build_catalog.py stages
@@ -48,28 +48,31 @@ Run with the SOLPS-Reader venv interpreter (house rule):
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.metadata
 import json
 import os
 import shutil
+import socket
 import sys
 from pathlib import Path
 
+import solps_reader
 from solps_reader.cli import main as solps_reader_cli
 
 import runs_source
 from solps_reader import catalog_sources
-from build_manifests import family_diff_pairs
+from build_manifests import BuildRefusal, family_diff_pairs
 
 HERE = Path(__file__).resolve().parent
-FIGURES = HERE / "figures"
 
 
 def recorded_pairs(sources_file: Path | None, groups: list[dict],
                    *, examples_only: bool = False) -> list[dict]:
     """The recorded-comparison list a build decks and inventories: the
     user's own pairs (the sources file) plus the REFERENCE SET's
-    committed pairs (``data/recorded-comparisons.json`` — the shipped
-    examples carry one so the compare verb demonstrates itself on
+    committed pairs (``data/recorded-comparisons.json``: the public
+    example runs carry one so the compare verb demonstrates itself on
     every site, the certified build included).  ``--examples-only``
     (the gate's certified set) keeps the reference pairs alone; a
     build whose examples group does not stand (absent, no-runs, or
@@ -111,10 +114,10 @@ def pair_slug(a: str, b: str) -> str:
 
 def _precheck(a: Path, b: Path) -> str | None:
     """The state-diff precondition, NAMED: same guard-box grid AND
-    same species signature — exactly family_diff_pairs' rule."""
-    from solps_reader.state import read_b2fstate
+    same species signature: exactly family_diff_pairs' rule."""
+    from solps_reader.state import read_b2fstate_header
     try:
-        sa, sb = read_b2fstate(a), read_b2fstate(b)
+        sa, sb = read_b2fstate_header(a), read_b2fstate_header(b)
     except Exception as exc:
         return f"unreadable b2fstate: {type(exc).__name__}: {exc}"
     if tuple(sa.grid_shape) != tuple(sb.grid_shape):
@@ -144,15 +147,125 @@ def _resolve_side(groups: list[dict], name: str) -> tuple[Path | None,
     return None, f"no group provides a run named {name}"
 
 
-def _deck(a: Path, b: Path, out: Path) -> int:
+def _rel_or_abs(path: Path, base: Path) -> str:
+    """Relative path when on the same drive/mount, else resolved path."""
+    try:
+        return os.path.relpath(path, base)
+    except ValueError:
+        return str(path.resolve())
+
+
+def _mpl_version() -> str:
+    try:
+        return importlib.metadata.version("matplotlib")
+    except Exception:
+        import matplotlib
+        return getattr(matplotlib, "__version__", "unknown")
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# Internal format revision for cached diff decks: bump whenever the
+# deck layout, figures, or summary text changes without bumping the
+# package version (the same role ANALYSIS_VERSION plays in
+# build_manifests.py).
+DECK_FORMAT_VERSION = 1
+
+
+def _deck_cache_key(a: Path, b: Path, name_a: str, name_b: str) -> str:
+    payload = {
+        "a": _file_sha256(a),
+        "b": _file_sha256(b),
+        "name_a": name_a,
+        "name_b": name_b,
+        "reader": solps_reader.__version__,
+        "format": DECK_FORMAT_VERSION,
+        "mpl": _mpl_version(),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _deck_stamp_path(out: Path, cache_dir: Path | None) -> Path:
+    base = (cache_dir if cache_dir is not None
+            else catalog_sources.sources_path().parent / "cache")
+    ident = hashlib.sha256(str(out.resolve()).encode("utf-8")).hexdigest()
+    return base / "diff-decks" / f"{ident}.json"
+
+
+def _deck_is_fresh(out: Path, stamp_path: Path, key: str) -> bool:
+    if not (out / "diff_summary.txt").is_file() or not stamp_path.is_file():
+        return False
+    try:
+        data = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if data.get("key") != key:
+        return False
+    recorded = data.get("files")
+    if not isinstance(recorded, dict) or not recorded:
+        return False
+    current = {}
+    try:
+        for p in sorted(out.iterdir()):
+            if p.is_file():
+                st = p.stat()
+                current[p.name] = [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return False
+    return current == recorded
+
+
+def _deck_write_stamp(out: Path, stamp_path: Path, key: str) -> None:
+    try:
+        files = {
+            p.name: [p.stat().st_size, p.stat().st_mtime_ns]
+            for p in sorted(out.iterdir()) if p.is_file()
+        }
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = stamp_path.parent / (
+            f".{stamp_path.name}.{socket.gethostname()}.{os.getpid()}.tmp"
+        )
+        tmp.write_text(
+            json.dumps({"key": key, "files": files}, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, stamp_path)
+    except OSError:
+        pass
+
+
+def _deck(
+    a: Path,
+    b: Path,
+    out: Path,
+    name_a: str,
+    name_b: str,
+    cache_dir: Path | None = None,
+) -> int:
+    key = _deck_cache_key(a, b, name_a, name_b)
+    stamp = _deck_stamp_path(out, cache_dir)
+    if _deck_is_fresh(out, stamp, key):
+        return 0
     if out.exists():
         shutil.rmtree(out)      # clean deck: no stale fields linger
-    # portable paths: the summary header embeds both input paths
-    # verbatim, so they must be relative to this tree (never
-    # machine-absolute)
-    return solps_reader_cli(["state", "diff",
-                             os.path.relpath(a, HERE),
-                             os.path.relpath(b, HERE), "-o", str(out)])
+    # the summary's first line names both runs by their catalog names:
+    # those read the same wherever this tree stands, so the deck's
+    # bytes do not depend on a path
+    rc = solps_reader_cli(["state", "diff",
+                           _rel_or_abs(a, HERE),
+                           _rel_or_abs(b, HERE),
+                           "--names", name_a, name_b, "-o", str(out)])
+    if rc == 0:
+        _deck_write_stamp(out, stamp, key)
+    return rc
 
 
 def main(argv: list[str]) -> int:
@@ -168,13 +281,18 @@ def main(argv: list[str]) -> int:
                          "no group provides)")
     ap.add_argument("--user-families", action="store_true",
                     help="also generate the canonical family-pair "
-                         "decks for every USER group (seated, never "
-                         "the tree's committed figures)")
-    ap.add_argument("--seat-out", metavar="PATH", default=None,
-                    help="the seat root: user-generated decks land "
-                         "under PATH/figures/ (default: this tree's "
-                         "out/figures for recorded pairs; committed "
-                         "figures/ for the examples' families)")
+                         "decks for every group of the catalog (examples "
+                         "included; under the catalog's out tree, never the "
+                         "checkout)")
+    ap.add_argument("--examples-only", action="store_true",
+                    help="the certified set alone: the examples group "
+                         "and the reference pairs, whatever this "
+                         "machine's remembered sources hold (the "
+                         "gate's rebuild)")
+    ap.add_argument("--out", metavar="PATH", default=None,
+                    help="the out tree: generated decks land under "
+                         "its figures/ folder (default: this tree's "
+                         "out)")
     ap.add_argument("--sources", metavar="PATH", default=None,
                     help="the sources file (default: the per-user "
                          "share; the CLI hands its resolved path down "
@@ -190,32 +308,41 @@ def main(argv: list[str]) -> int:
     sources_file = (Path(args.sources).expanduser()
                     if args.sources else None)
     os.chdir(HERE)  # relative diff paths resolve from here, any caller cwd
-    groups = runs_source.resolve_groups(
-        args.runs, include_examples=not args.no_examples,
-        sources_file=sources_file)
-    # recorded decks ALWAYS seat out-side (they are build artifacts of
-    # whatever seat this is); the examples' family decks are committed
-    # tree content; user-group family decks follow the seat
-    out_figures = (Path(args.seat_out).expanduser() / "figures"
-                   if args.seat_out else HERE / "out" / "figures")
+    try:
+        groups = runs_source.resolve_groups(
+            args.runs, include_examples=not args.no_examples,
+            sources_file=sources_file)
+    except runs_source.RunsError as exc:
+        msg = str(exc)
+        print(msg if msg.startswith("error:") else f"error: {msg}",
+              file=sys.stderr)
+        return 2
+    if args.examples_only:
+        groups = [g for g in groups
+                  if g["slug"] == runs_source.EXAMPLES_SLUG]
+    # every deck is a build artifact of whatever out tree this is; nothing
+    # decks into the checkout
+    out_figures = (Path(args.out).expanduser() / "figures"
+                   if args.out else HERE / "out" / "figures")
+    cache_dir = (sources_file.parent if sources_file
+                 else catalog_sources.sources_path().parent) / "cache"
     n = 0
-    # the family pass: plain maintainer run (every group, committed
-    # figures) or the user build's --user-families leg (user groups
-    # only, seated); --recorded alone skips it
+    # the family pass: every known group decks into the out tree;
+    # --recorded alone skips it
     family_pass = not args.recorded or args.user_families
     if family_pass:
         wanted = set(args.families) or None
         for g in groups:
             if g["status"] != "ok":
                 continue    # the resolver already named the sick groups
-            is_examples = g["slug"] == runs_source.EXAMPLES_SLUG
-            if args.recorded and is_examples:
-                continue    # committed figures serve the examples
-            figures = FIGURES if (is_examples and not args.seat_out) \
-                else out_figures
+            figures = out_figures
             root, group_slug = g["path"], g["slug"]
-            for family, pair, n_members, _failures in \
-                    family_diff_pairs(root):
+            try:
+                pairs = family_diff_pairs(root)
+            except BuildRefusal as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            for family, pair, n_members, _failures in pairs:
                 if wanted is not None and family not in wanted:
                     continue
                 if pair is None:
@@ -227,12 +354,16 @@ def main(argv: list[str]) -> int:
                 b = root / pair[1] / "b2fstate"
                 out = figures / f"{group_slug}__{family}__diff"
                 print(f"{group_slug}/{family}: {pair[0]}  ->  {pair[1]}")
-                rc = _deck(a, b, out)
+                rc = _deck(a, b, out,
+                           f"{group_slug}/{pair[0]}",
+                           f"{group_slug}/{pair[1]}",
+                           cache_dir=cache_dir)
                 if rc != 0:
                     return rc
                 n += 1
     if args.recorded:
-        for c in recorded_pairs(sources_file, groups):
+        for c in recorded_pairs(sources_file, groups,
+                                examples_only=args.examples_only):
             a_name, b_name = c["a"], c["b"]
             label = f"{a_name} vs {b_name}"
             a_st, why_a = _resolve_side(groups, a_name)
@@ -249,12 +380,11 @@ def main(argv: list[str]) -> int:
                 continue
             out = out_figures / "compare" / f"{pair_slug(a_name, b_name)}__diff"
             print(f"{label}: generating")
-            rc = _deck(a_st, b_st, out)
+            rc = _deck(a_st, b_st, out, a_name, b_name, cache_dir=cache_dir)
             if rc != 0:
                 return rc
             n += 1
-    print(f"{n} diff decks -> "
-          f"{out_figures if (args.recorded or args.seat_out) else FIGURES}")
+    print(f"{n} diff decks -> {out_figures}")
     return 0
 
 

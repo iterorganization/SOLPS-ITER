@@ -1,50 +1,68 @@
 //  the ONE data-access module of the askthedocs web client.
 //
-// "Deployment stays a decision, never a rewrite": every fetch the app
-// makes lives here, behind two interchangeable backends selected at
-// BUILD time by the ASKTHEDOCS_MODE flag (vite envPrefix, see
-// web/vite.config.js):
+// Every fetch the page makes lives here, and the page imports only
+// this module: no address of the service stands anywhere else. The
+// client talks to the askthedocs service: GET /search, GET
+// /chunk/{id}, GET /corpus, GET /session, GET /status, the reindex
+// request and its event stream.
 //
-// static (default) — the fragmented index: pagefind runtime +
-//                      KB-scale fragments fetched lazily per query, rows
-//                      enriched from each result's own citation page
-//                      (provenance is deliberately NOT in the index).
-// api — the FastAPI service: GET /search + GET
-//                      /chunk/{id}, same store, same ranking, JSON.
+// ASKTHEDOCS_API_BASE (build-time, default '' = same origin) relocates
+// the service for split deployments; the default keeps the build
+// same-origin (the service serves the build).
 //
-// App code (+page.svelte) imports ONLY this module — no pagefind
-// knowledge, no /search or /chunk URLs, no pages/ paths anywhere else.
-// The citation destination is part of the same boundary:
-// chunkHref() returns the static citation-page URL in static mode and
-// null in api mode, where the app renders the chunk inline instead via
-// getChunk().
+// The display path also repairs PDF-extraction artifacts (collapsed
+// dot leaders, joined end-of-line hyphenation) via $lib/excerpt.js.
 //
-// ASKTHEDOCS_API_BASE (build-time, default '' = same origin) relocates the
-// service for split deployments; the default keeps the api-mode build
-// same-origin (service serves the build, runbook).
-//
-// the api display path also repairs PDF-extraction
-// artifacts (collapsed dot leaders, joined end-of-line hyphenation)
-// via $lib/excerpt.js — imported and applied ONLY in the api
-// functions below, so the static face's data path (and its frozen
-// bytes) never sees the cleanup.
-//
-// the api path also carries each row's and chunk's
-// source LINK ($lib/srclink.js — the per-repo GitHub base-URL map,
-// build-time constant).  The link is DATA, exactly like
-// matchedTerms: rows get the document-level URL, the pane's chunk
-// adds the Fortran line anchor from its own text header.  The
-// static face's data path never computes one — its rows render the
-// plain path exactly as the frozen face always did.
+// Each row and each chunk also carries its source LINK
+// ($lib/srclink.js: the per-repo GitHub base-URL map, a build-time
+// constant).  The link is DATA, exactly like matchedTerms: rows get
+// the document-level URL, the pane's chunk adds the Fortran line
+// anchor from its own text header.
 
 import { cleanSnippet, joinSoftHyphens, unescapeMarkup } from './excerpt.js';
-import { githubShowsRendered, sourceUrl } from './srclink.js';
-
-export const MODE = import.meta.env.ASKTHEDOCS_MODE || 'static';
-
-export const CITATION_VIEW = MODE === 'api' ? 'inline' : 'page';
+import { githubShowsRendered, setCorpusPins, sourceUrl } from './srclink.js';
 
 const API_BASE = (import.meta.env.ASKTHEDOCS_API_BASE || '').replace(/\/+$/, '');
+
+// ---------------------------------------------------------------- access
+// The service answers every request that carries index content or
+// state only when the request proves itself. `askthedocs open` opens
+// the page with the ign in the address, the service answers with a
+// cookie, and the browser sends that cookie from then on. So a plain
+// fetch needs nothing extra. Status 401 means the service refused the
+// request: this tab has no valid cookie (a typed address, a bookmark,
+// a tab from before a restart). The page then shows its one message
+// with the remedy, instead of a search state.
+
+let refusalHandler = null;
+
+/** Tell the data module what the page does when the service refuses a
+ *  request. Set once, before the first request. */
+export function onRefused(handler) {
+	refusalHandler = handler;
+}
+
+/** Report a refusal when the response carries one. Returns whether it did. */
+function refused(res) {
+	if (res.status !== 401) return false;
+	refusalHandler?.();
+	return true;
+}
+
+// The rebuild request needs a second value when it comes from the
+// page. The browser sends the session cookie to every port of this
+// computer, so another page served there could make it send a
+// request to this service. That page cannot read this service's
+// answers. The page key travels only in the body of the session
+// answer, and comes back here, in a header.
+const PAGE_KEY_HEADER = 'X-Askthedocs-Page-Key';
+
+// A stream that cannot connect is retried by the browser every few
+// seconds, for as long as the tab stays open. After this many failed
+// tries in a row the page stops, so a tab left open does not knock on
+// a stopped service forever. Any successful connection resets the
+// count.
+const STREAM_TRIES = 3;
 
 // ---------------------------------------------------------------- shared
 
@@ -52,109 +70,19 @@ const API_BASE = (import.meta.env.ASKTHEDOCS_API_BASE || '').replace(/\/+$/, '')
  *  { chunkId, clusters: string[], excerptHtml, toc?: boolean,
  *    source, section, page, matchedTerms?: [{term, n}], score?: number,
  *    phraseHit?: boolean, sourceUrl?: {url, repo, ref, pinned} }
- * The last five (why-this-result; contents-row badge;
- * phrase-tier marker; the GitHub source link)
- * exist only in api mode —
- *  the static index carries no per-hit analytics, so the surfaces
- *  that read them render only when they are present.  `ref` is the
- * commit the corpus scan pinned — `pinned: false` means
- *  the manifest had no pin and the URL rides the default branch. */
-// The API snippet marks hits with «…»; pagefind emits <mark> HTML built
-// from our own escaped static pages.  Convert the former so both modes
-// hand the page <mark>-HTML (escaped here — chunk text is data, never
-// trusted markup).
+ *  `toc` badges a contents row.  The last four feed the why-this-result
+ *  panel and the source link; a row without them (a chunk opened by its
+ *  id) renders without those surfaces.  `ref` is the commit the corpus
+ *  scan pinned; `pinned: false` means the manifest had no pin and the
+ *  URL rides the default branch. */
+// The service marks hits with «…».  Convert the pair to <mark> HTML,
+// escaped here first: chunk text is data, never trusted markup.
 function markify(snippet) {
 	const esc = snippet
 		.replaceAll('&', '&amp;')
 		.replaceAll('<', '&lt;')
 		.replaceAll('>', '&gt;');
 	return esc.replaceAll('«', '<mark>').replaceAll('»', '</mark>');
-}
-
-// ---------------------------------------------------------------- static
-
-// The pagefind module, loaded on FIRST query only (the lazy-load
-// contract: first paint carries zero index bytes).
-let pagefind = null;
-
-async function loadPagefind() {
-	if (!pagefind) {
-		// ESM import leaves document.currentScript null, so the
-		// runtime cannot self-locate — basePath is set explicitly
-		// (verified against pagefind 1.5.2, ).
-		const base = new URL('pagefind/', document.baseURI).href;
-		const mod = new URL('pagefind/pagefind.js', document.baseURI).href;
-		pagefind = await import(/* @vite-ignore */ mod);
-		await pagefind.options({ basePath: base });
-	}
-	return pagefind;
-}
-
-// Provenance (source/section/page) is deliberately NOT in the index
-//every meta placement leaks into content) — it is read
-// from the result's own citation page, fetched lazily per row.
-// `signal` lets a superseded search abort its enrichment
-// fetches on the wire.
-async function citationPage(chunkId, signal) {
-	const url = new URL(`pages/${chunkId}.html`, document.baseURI);
-	const res = await fetch(url, { signal });
-	if (!res.ok) return null;
-	return new DOMParser().parseFromString(await res.text(), 'text/html');
-}
-
-function citationValue(doc, cls) {
-	return doc.querySelector(`header p.${cls}`)?.textContent.trim() ?? '';
-}
-
-async function staticSearch(query, limit, signal) {
-	// The pagefind runtime takes no AbortSignal — the seq guard in
-	// $lib/instant.js drops a superseded response — but the
-	// per-row enrichment fetches below DO honor one.
-	const pf = await loadPagefind();
-	const search = await pf.search(query);
-	const rows = await Promise.all(
-		search.results.slice(0, limit).map(async (r) => {
-			const data = await r.data(); // fetches this result's fragment
-			const chunkId = data.url.split('/').pop().replace(/\.html$/, '');
-			const clusters = data.filters?.cluster ?? [];
-			const prov = await citationPage(chunkId, signal)
-				.then((doc) =>
-					doc
-						? {
-								source: citationValue(doc, 'source'),
-								section: citationValue(doc, 'section'),
-								page: citationValue(doc, 'page')
-							}
-						: {})
-				.catch(() => ({}));
-			return {
-				chunkId,
-				clusters,
-				excerptHtml: data.excerpt ?? '',
-				...prov
-			};
-		})
-	);
-	return { total: search.results.length, rows };
-}
-
-async function staticGetChunk(chunkId) {
-	const doc = await citationPage(chunkId);
-	if (!doc) return null;
-	const cluster =
-		doc.querySelector('header p.facets span[data-pagefind-filter="cluster"]')
-			?.textContent.trim() ?? '';
-	const text = [...doc.querySelectorAll('main .text p')]
-		.map((p) => p.textContent)
-		.join('\n');
-	return {
-		chunkId,
-		source: citationValue(doc, 'source'),
-		cluster,
-		section: citationValue(doc, 'section'),
-		page: citationValue(doc, 'page'),
-		text
-	};
 }
 
 // ------------------------------------------------------------------- api
@@ -170,6 +98,7 @@ async function apiSearch(query, limit, cluster, signal, typeahead) {
 	if (typeahead) params.set('typeahead', '1');
 	const res = await fetch(`${API_BASE}/search?${params}`, { signal });
 	if (!res.ok) {
+		refused(res);
 		// .status lets the instant-search controller tell a
 		// mid-typing 4xx (FTS5 syntax) from a real failure (5xx/network).
 		const err = new Error(`/search answered ${res.status}`);
@@ -198,6 +127,7 @@ async function apiSearch(query, limit, cluster, signal, typeahead) {
 			term: t.term,
 			count: t.count
 		})),
+		absentLegs: Array.isArray(data.absent_legs) ? data.absent_legs : [],
 		// facets surfaced for the chips): the FULL
 		// per-cluster breakdown, computed server-side WITHOUT the
 		// cluster filter — chips keep every count while one is active
@@ -255,6 +185,7 @@ async function apiSearch(query, limit, cluster, signal, typeahead) {
 async function apiGetChunk(chunkId) {
 	const res = await fetch(`${API_BASE}/chunk/${encodeURIComponent(chunkId)}`);
 	if (res.status === 404) return null;
+	refused(res);
 	if (!res.ok) throw new Error(`/chunk answered ${res.status}`);
 	const c = await res.json();
 	// pane text joins end-of-line hyphenation — a
@@ -263,8 +194,8 @@ async function apiGetChunk(chunkId) {
 	// server's matched-term counts.  Dot leaders are NOT collapsed
 	// here: the pane is the verification surface, it shows the
 	// chunk as the corpus holds it.
-	// (owner ruling 2026-09-27, superseding the
-	// as-the-corpus-holds-it stance for ESCAPES only): the pane text
+	// One exception, for ESCAPES only: the pane text is a
+	// Ctrl+F PROBE for where its link lands.  GitHub RENDERS
 	// is a Ctrl+F PROBE for where its link lands — GitHub RENDERS
 	// rst/pdf sources, so their display text unescapes the markup
 	// specials; .tex and code sources show as raw source there and
@@ -287,31 +218,41 @@ async function apiGetChunk(chunkId) {
 
 // ----------------------------------------------------------------- face
 
-/** Ranked search.  Resolves to { total, facets, rows } — the row
- * shape above; `facets` (api mode only) is the
- *  per-cluster chip data [{cluster, count}], empty in static mode
- *  where no chips render.  Throws on backend failure (the page
- * surfaces the message). `cluster` restricts the api
- *  query to one cluster — static mode ignores it (its frozen face
- *  never sends one: the chips are api-mode UI).  `signal` aborts a superseded request on the wire — the api fetch
- *  honors it directly, static mode aborts its enrichment fetches and
- *  relies on the controller's seq guard. */
+/** Ranked search.  Resolves to { total, facets, rows }, the row shape
+ * above; `facets` is the per-cluster chip data [{cluster, count}] and
+ * stays full while one chip is active.  Throws when the service fails
+ * (the page shows the message). `cluster` restricts the query to one
+ * cluster. `signal` aborts a superseded request on the wire. */
 export async function searchChunks(query, { limit = 10, cluster, signal, typeahead } = {}) {
-	if (MODE === 'api') return apiSearch(query, limit, cluster, signal, typeahead);
-	return staticSearch(query, limit, signal);
+	return apiSearch(query, limit, cluster, signal, typeahead);
 }
 
-/** One chunk in full: { chunkId, source, cluster, section, page, text }
- *  or null when unknown. */
-/** the landing's corpus provenance — when this store was
- *  built and every repository it holds (name, pinned commit, chunk
- *  count).  API mode only; the static face (archived) never calls
- *  it and null means "line unavailable", rendered as absence. */
+/** the landing's corpus provenance: when this store was built and
+ * every repository it holds (name, pinned commit, chunk count).  null
+ * means "line unavailable", rendered as absence. */
 export async function fetchCorpus(signal) {
-	if (MODE !== 'api') return null;
 	const res = await fetch(`${API_BASE}/corpus`, { signal });
-	if (!res.ok) return null;
-	return res.json();
+	if (!res.ok) {
+		refused(res);
+		return null;
+	}
+	const corpus = await res.json();
+	setCorpusPins(corpus);
+	return corpus;
+}
+
+/** the session answer (GET /session): { pageKey } once the service
+ *  knows this page by its cookie. The page key is the second value a
+ *  rebuild request from the page carries (see startReindex).  null on
+ *  any failure. */
+export async function fetchSession() {
+	const res = await fetch(`${API_BASE}/session`);
+	if (!res.ok) {
+		refused(res);
+		return null;
+	}
+	const s = await res.json();
+	return { pageKey: s.page_key ?? '' };
 }
 
 /** the staleness verdicts (GET /status): the per-leg chips the
@@ -323,10 +264,10 @@ export async function fetchCorpus(signal) {
  *  stood and the way out); anything else is null, the quiet
  *  'freshness unknown' line.  Checked lazily on every page load and
  *  once per 24 h in a living tab, and re-checked on every modal
- *  open: no cached freshness going stale itself.  Api mode only. */
+ *  open: no cached freshness going stale itself. */
 export async function fetchVerdicts(signal) {
-	if (MODE !== 'api') return null;
 	const res = await fetch(`${API_BASE}/status`, { signal });
+	refused(res);
 	if (res.status === 200 || res.status === 409) {
 		return { kind: 'verdicts', body: await res.json() };
 	}
@@ -349,11 +290,17 @@ export async function fetchVerdicts(signal) {
  *  gate lives in the endpoint).  Never throws — a refusal is data,
  *  rendered as the band's own text.  The 202 body's started_at is
  *  the elapsed clock's anchor — take it from THIS answer, never
- *  from a later observation (the started_at race). */
-export async function startReindex(force = false) {
-	if (MODE !== 'api') return { ok: false, refusal: 'static face' };
+ *  from a later observation (the started_at race).  The request
+ *  carries the page key in a header: the session cookie alone is not
+ *  enough for the one request that changes state (see
+ *  PAGE_KEY_HEADER).  Pass the key fetchSession() returned. */
+export async function startReindex(force = false, pageKey = '') {
 	const q = force ? '?force=true' : '';
-	const res = await fetch(`${API_BASE}/reindex${q}`, { method: 'POST' });
+	const res = await fetch(`${API_BASE}/reindex${q}`, {
+		method: 'POST',
+		headers: { [PAGE_KEY_HEADER]: pageKey }
+	});
+	refused(res);
 	if (res.status === 202) return { ok: true, job: await res.json() };
 	let refusal = `/reindex answered ${res.status}`;
 	try {
@@ -378,10 +325,25 @@ export async function startReindex(force = false) {
  *    freshness verdict under .verdict — after it the stream is
  *    CLOSED: close the EventSource in the handler, or the browser's
  *    auto-reconnect will fetch the idempotent terminal replay
- *    forever.  Returns the EventSource (null in static mode). */
-export function openReindexEvents({ onSnapshot, onDelta, onTerminal } = {}) {
-	if (MODE !== 'api' || typeof EventSource === 'undefined') return null;
+ *    forever.
+ *  - onGiveUp(): the stream failed STREAM_TRIES times in a row and
+ *    was closed, as happens when the service has stopped itself. The
+ *    browser would retry forever on its own.
+ *  Returns the EventSource, or null where the browser has none. */
+export function openReindexEvents({ onSnapshot, onDelta, onTerminal, onGiveUp } = {}) {
+	if (typeof EventSource === 'undefined') return null;
 	const es = new EventSource(`${API_BASE}/reindex/events`);
+	let failures = 0;
+	es.onopen = () => {
+		failures = 0;
+	};
+	es.onerror = () => {
+		failures += 1;
+		if (failures >= STREAM_TRIES) {
+			es.close();
+			onGiveUp?.();
+		}
+	};
 	for (const [name, fn] of [
 		['snapshot', onSnapshot],
 		['delta', onDelta],
@@ -398,38 +360,10 @@ export function openReindexEvents({ onSnapshot, onDelta, onTerminal } = {}) {
 	return es;
 }
 
+/** One chunk in full: { chunkId, source, cluster, section, page, text }
+ *  or null when unknown. */
 export async function getChunk(chunkId) {
-	if (MODE === 'api') return apiGetChunk(chunkId);
-	return staticGetChunk(chunkId);
-}
-
-/** Citation destination for a hit: static mode → the prerendered
- *  citation page (a plain navigation); api mode → null, meaning the
- *  app renders the chunk inline from getChunk(). */
-export function chunkHref(chunkId) {
-	if (MODE === 'api') return null;
-	return `pages/${chunkId}.html`;
-}
-
-// the catalog cross-reference: for a source_switch
-// citation (whose section IS the switch name, the ruled join key),
-// which cataloged runs set the switch, to what value.  The service
-// reads the sibling catalog's switchsets.json artifact at REQUEST
-// time — nothing about ../catalog is baked into the store or this
-// build, so the repos stay independently buildable.  Answers
-// { catalog: 'built'|'absent', runs: [{run, family, value}] } — both
-// zero states are data (absent artifact ≠ no runs), rendered verbatim
-// by the pane's panel.  Api mode only: the frozen static face has no
-// service to ask and never renders a panel.
-export async function getSwitchRuns(switchName) {
-	if (MODE !== 'api') return null;
-	const res = await fetch(`${API_BASE}/switchruns/${encodeURIComponent(switchName)}`);
-	if (!res.ok) throw new Error(`/switchruns answered ${res.status}`);
-	const d = await res.json();
-	return {
-		catalog: d.catalog,
-		runs: (d.runs ?? []).map((r) => ({ run: r.run, family: r.family, value: r.value }))
-	};
+	return apiGetChunk(chunkId);
 }
 
 // the landing specimen: ONE real chunk exhibited in the
@@ -446,15 +380,12 @@ export async function getSwitchRuns(switchName) {
 // SOLPS-ITER), driven through the same whole-token walk the live
 // pane uses.
 //
-// Api mode only: the static face is frozen at v1-static and never
-// renders a specimen.
 export const SPECIMEN_CHUNK_ID = '2c0a260adc8de2bd60ce692232260c76d7420dd3';
 export const SPECIMEN_TERMS = ['solps', 'eirene'];
 
-/** The landing exhibit, or null (api mode only; any failure is
- *  swallowed — a landing never renders an error it cannot fix). */
+/** The landing exhibit, or null (any failure is swallowed: a landing
+ *  never renders an error it cannot fix). */
 export async function loadSpecimen() {
-	if (MODE !== 'api') return null;
 	try {
 		return await apiGetChunk(SPECIMEN_CHUNK_ID);
 	} catch {

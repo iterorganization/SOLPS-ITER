@@ -1,11 +1,11 @@
 """The index home: one redirect moves discovery's share step wholesale.
 
-The mirror of solps-reader's $SOLPS_READER_HOME: the --home override
-beats $ASKTHEDOCS_HOME, which beats the per-user share; an empty
-environment value counts as unset; discovery and validation follow the
-home; the launch-directory artifact keeps its place above it; --db and
-$ASKTHEDOCS_DB still name one file directly and win; and the refusal
-names an index the redirect leaves unread in the default location.
+The --home override beats $ASKTHEDOCS_HOME, which beats the per-user
+share; an empty environment value counts as unset; discovery and
+validation follow the home; the launch-directory artifact keeps its
+place above it; --db and $ASKTHEDOCS_DB still name one file directly
+and win; and the refusal names an index the redirect leaves unread in
+the default location.
 """
 
 from __future__ import annotations
@@ -126,3 +126,26 @@ def test_refusal_names_the_unread_default_share_index(
     assert "not read" in text
     assert f"points at {scratch}" in text
     assert "unset ASKTHEDOCS_HOME" in text
+
+
+def test_index_home_redirected_resolves_relative_and_symlink_paths(
+        tmp_path: Path, monkeypatch):
+    home = tmp_path / "home"
+    share = home / ".local" / "share" / "askthedocs"
+    share.mkdir(parents=True)
+    link = tmp_path / "share-link"
+    link.symlink_to(share)
+    other = tmp_path / "other-home"
+    _isolate(monkeypatch, tmp_path, home)
+    try:
+        monkeypatch.chdir(home)
+        locate.set_index_home(".local/share/askthedocs")
+        assert not locate.index_home_redirected()
+
+        locate.set_index_home(link)
+        assert not locate.index_home_redirected()
+
+        locate.set_index_home(other)
+        assert locate.index_home_redirected()
+    finally:
+        locate.set_index_home(None)

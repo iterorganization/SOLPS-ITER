@@ -1,4 +1,4 @@
-# SOLPS-Reader — Copyright 2026 Alfonso Sacco
+# SOLPS-Reader: Copyright 2026 Alfonso Sacco
 
 This Work is provided under the terms of the European Union Public
 Licence v. 1.1 (EUPL-1.1), reproduced below.

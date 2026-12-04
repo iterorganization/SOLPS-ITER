@@ -34,6 +34,9 @@ from typing import TextIO
 
 import numpy as np
 
+from solps_reader._fortran_float import parse_fortran_floats
+from solps_reader.unknown_format import NEWER_READER
+
 #: cf record header layout ``(2a8,i12,4x,a32)`` (cfwuin.F:28, cfwure.F:30,
 #: cfwuch.F:29; read identically at cfrure.F:28).  ``*cf:`` blank-padded to
 #: 8, type padded to 8, element count right-justified in 12, four blanks,
@@ -156,7 +159,8 @@ class B2fgmtry:
             return self.fields[name]
         except KeyError:
             raise KeyError(
-                f"no b2fgmtry record {name!r}; available: {self.keys()}"
+                f"no b2fgmtry record {name!r}; available: {self.keys()}. "
+                f"{NEWER_READER}"
             ) from None
 
 
@@ -196,6 +200,10 @@ def _read_stream(fh: TextIO) -> B2fgmtry:
             f"record 'nx,ny' must carry 2 integers, got {dims!r}"
         )
     nx, ny = (int(v) for v in dims)
+    if nx < 1 or ny < 1:
+        raise B2fgmtryFormatError(
+            f"record 'nx,ny' must carry positive integers, got nx={nx}, ny={ny}"
+        )
 
     gmtry = _shape_records(raw, nx, ny)
     return B2fgmtry(
@@ -285,6 +293,10 @@ def _read_record(
             f"cf record {name!r}: header count is not an integer "
             f"({m.group('count')!r})"
         ) from exc
+    if count < 0:
+        raise error(
+            f"cf record {name!r}: header count must be non-negative, got {count}"
+        )
 
     if count == 0:
         # cfwure.F:31-33 guards the data write with `if (0.lt.n)` — count-0
@@ -335,7 +347,10 @@ def _read_values(
                 f"values before the next record header"
             )
         try:
-            parsed = [convert(t) for t in tokens]
+            if convert is float:
+                parsed = parse_fortran_floats(line)
+            else:
+                parsed = [convert(t) for t in tokens]
         except ValueError as exc:
             raise error(
                 f"cf record {name!r}: non-numeric data {tokens!r}"
@@ -364,7 +379,7 @@ def _shape_records(
     for name, rtype, count, value in raw:
         if name in out:
             raise B2fgmtryFormatError(
-                f"duplicate cf record name {name!r} — every name occurs in "
+                f"duplicate cf record name {name!r}: every name occurs in "
                 f"exactly one header in a well-formed file"
             )
         if name in ("nlreg", "nncut") and isinstance(value, np.ndarray):

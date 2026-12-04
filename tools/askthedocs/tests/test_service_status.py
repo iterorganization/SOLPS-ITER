@@ -2,14 +2,20 @@
 question always has an answer. /status and /reindex never crash on a
 corpus this service cannot see - they answer the named refusal - and
 the deliberate container profile (injected empty) still rolls every
-leg carried."""
+leg carried. They answer too when the corpus changes under a check:
+a file that vanishes counts as removed, a file that cannot be read is
+named."""
 
+import logging
+import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
-from askthedocs import floor, service, state, store
-from tests.conftest import make_store
+from askthedocs import floor, fortran, service, state, store
+from tests.conftest import (make_store, needs_unreadable_files,
+                            service_client)
 
 
 def _app_with_store(tmp_path: Path, *, repos) -> TestClient:
@@ -17,7 +23,7 @@ def _app_with_store(tmp_path: Path, *, repos) -> TestClient:
     (None = the ladder, {} = the container profile)."""
     db = make_store(tmp_path / "share")
     app = service.create_app(db_path=db, repos=repos)
-    return TestClient(app)
+    return service_client(app)
 
 
 def test_status_refuses_named_when_corpus_unresolvable(
@@ -120,7 +126,166 @@ def test_service_follows_the_home_env(tmp_path: Path, monkeypatch):
         json.dumps({"schema": BUILD_SCHEMA}), encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ASKTHEDOCS_HOME", str(scratch))
-    client = TestClient(service.create_app())
+    client = service_client(service.create_app())
     res = client.get("/search", params={"q": "drifts"})
     assert res.status_code == 200
     assert res.json()["total"] >= 1
+
+
+# ------------------------------------------ a corpus that changes under a check
+#
+# A pull or a move while a check runs: a file the walk listed is gone
+# before it is hashed. The check answers a verdict with that file among
+# the removed ones, and nothing is logged as an error.
+
+DOC = "SOLPS-ITER/doc/intro.rst"
+CANNOT_READ = ("a corpus file cannot be read: {file} (Permission "
+               "denied); freshness cannot be judged until the file is "
+               "readable")
+
+
+def _settled(client: TestClient) -> dict:
+    """The rebuild job's record once it has landed."""
+    for _ in range(240):
+        job = client.get("/reindex").json()
+        if job["status"] in ("done", "failed"):
+            return job
+        time.sleep(0.1)
+    raise AssertionError(f"job never settled: {job}")
+
+
+def test_status_answers_when_a_file_vanishes_under_the_check(
+        built, vanish_before_hashing, caplog):
+    client, root, _share = built
+    vanish_before_hashing(root / DOC)
+    with caplog.at_level(logging.ERROR):
+        res = client.get("/status")
+    assert res.status_code == 409                    # never a 500
+    assert res.json()["drift"]["removed"] == [f"corpus {DOC}"]
+    assert not caplog.records                        # no error line
+    # the file is gone for good: the next check says the same
+    again = client.get("/status")
+    assert again.status_code == 409
+    assert again.json()["drift"]["removed"] == [f"corpus {DOC}"]
+
+
+def test_a_fortran_file_that_vanishes_counts_as_removed(
+        built, vanish_before_hashing):
+    client, root, _share = built
+    rel = "SOLPS-ITER/scripts/tool.F"
+    vanish_before_hashing(root / rel)
+    body = client.get("/status").json()
+    assert body["drift"]["removed"] == [f"fortran {rel}"]
+
+
+def test_the_rebuild_gate_answers_when_a_file_vanishes_under_the_check(
+        built, vanish_before_hashing):
+    client, root, _share = built
+    vanish_before_hashing(root / DOC)
+    # a removed file is drift, so the gate lets the rebuild start
+    res = client.post("/reindex")
+    assert res.status_code == 202                    # never a 500
+    assert client.get("/status").status_code == 503  # the job holds the corpus
+    job = _settled(client)
+    assert job["status"] == "done"
+    assert job["drifted_legs"] == ["SOLPS-ITER"]
+
+
+def test_the_fortran_walk_starts_again_when_a_folder_vanishes_under_it(
+        built, monkeypatch):
+    # a folder of the corpus goes away under the Fortran walk, and
+    # the walk raises for a path that is gone: it starts again and
+    # lists what is on disk now, so the check still answers
+    client, root, _share = built
+    real = fortran.walk_paths
+    walks: list[int] = []
+
+    def stumbling(iter_repo):
+        walks.append(1)
+        if len(walks) < 3:
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(iter_repo)
+
+    monkeypatch.setattr(fortran, "walk_paths", stumbling)
+    assert client.get("/status").status_code == 200
+    assert len(walks) == 3
+
+
+def test_a_corpus_that_vanishes_under_every_walk_lets_the_error_out(
+        built, monkeypatch):
+    client, root, _share = built
+    walks: list[int] = []
+
+    def never(iter_repo):
+        walks.append(1)
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(fortran, "walk_paths", never)
+    with pytest.raises(FileNotFoundError):
+        client.get("/status")
+    assert len(walks) == state.WALK_ATTEMPTS
+
+
+# ------------------------------------------ a file that is there and cannot be read
+#
+# It did not go away, so "removed" would be wrong. Every caller names it.
+
+@needs_unreadable_files
+def test_status_names_a_file_that_cannot_be_read(
+        built, make_unreadable, caplog):
+    client, root, _share = built
+    make_unreadable(root / DOC)
+    with caplog.at_level(logging.ERROR):
+        res = client.get("/status")
+    assert res.status_code == 503                    # never a 500
+    assert res.json()["detail"] == CANNOT_READ.format(file=DOC)
+    assert not caplog.records
+
+
+@needs_unreadable_files
+def test_the_rebuild_gate_names_a_file_that_cannot_be_read(
+        built, make_unreadable):
+    client, root, _share = built
+    make_unreadable(root / DOC)
+    res = client.post("/reindex")
+    assert res.status_code == 503                    # never a 500
+    assert res.json()["detail"] == CANNOT_READ.format(file=DOC)
+    assert client.get("/reindex").json()["status"] == "idle"   # nothing began
+
+
+@needs_unreadable_files
+def test_a_switch_file_in_a_folder_nobody_may_enter_is_named(
+        built):
+    # never "removed": the file is there
+    client, root, _share = built
+    folder = root / "SOLPS-ITER" / "modules" / "B2.5" / "src" / "documentation"
+    folder.chmod(0)
+    try:
+        res = client.get("/status")
+    finally:
+        folder.chmod(0o755)
+    assert res.status_code == 503
+    rel = "SOLPS-ITER/modules/B2.5/src/documentation/b2input.xml"
+    assert res.json()["detail"] == CANNOT_READ.format(file=rel)
+
+
+@needs_unreadable_files
+def test_the_verdict_at_a_start_names_a_file_that_cannot_be_read(
+        built, make_unreadable, capsys, monkeypatch):
+    client, root, share = built
+    monkeypatch.setenv(floor.REPOS_ENV, str(root))
+    make_unreadable(root / DOC)
+    service._startup_verdict(share / "askthedocs.db")
+    assert capsys.readouterr().out.strip() == (
+        f"corpus freshness: {CANNOT_READ.format(file=DOC)}")
+
+
+def test_the_verdict_at_a_start_survives_a_file_that_vanishes(
+        built, vanish_before_hashing, capsys, monkeypatch):
+    client, root, share = built
+    monkeypatch.setenv(floor.REPOS_ENV, str(root))
+    vanish_before_hashing(root / DOC)
+    service._startup_verdict(share / "askthedocs.db")
+    out = capsys.readouterr().out
+    assert "corpus freshness: drift: 0 new, 0 changed, 1 removed" in out
+    assert "skipped" not in out

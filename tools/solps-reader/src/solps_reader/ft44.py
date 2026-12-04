@@ -16,6 +16,12 @@ from typing import TextIO
 
 import numpy as np
 
+from solps_reader._fortran_float import (
+    LineCounter,
+    parse_fortran_floats_or_label,
+)
+from solps_reader.unknown_format import NEWER_READER
+
 #: Versions the MATLAB reference reader accepts (read_ft44.m:39) plus
 #: ``20240627`` — the version stamp of the real ITER_2275 ``fort.44``.  The
 #: MATLAB check predates that stamp (the writer has emitted ``jvft44 >=
@@ -86,10 +92,14 @@ def read_header(fh: TextIO) -> Ft44Header:
         raise Ft44FormatError(
             f"fort.44 line 1 must start with three integers, got {tokens!r}"
         ) from exc
+    if nx < 1 or ny < 1:
+        raise Ft44FormatError(
+            f"fort.44 header dimensions must be positive, got nx={nx}, ny={ny}"
+        )
     if version not in SUPPORTED_VERSIONS:
         raise Ft44FormatError(
             f"unknown fort.44 format version {version} "
-            f"(supported: {sorted(SUPPORTED_VERSIONS)})"
+            f"(supported: {sorted(SUPPORTED_VERSIONS)}). {NEWER_READER}"
         )
     git_hash = tokens[3] if len(tokens) > 3 else None
 
@@ -108,6 +118,11 @@ def read_header(fh: TextIO) -> Ft44Header:
         raise Ft44FormatError(
             f"fort.44 line 2 must contain integers, got {tokens!r}"
         ) from exc
+    if natm < 0 or nmol < 0 or nion < 0:
+        raise Ft44FormatError(
+            f"fort.44 species counts must be non-negative, got "
+            f"natm={natm}, nmol={nmol}, nion={nion}"
+        )
     if version >= NFLA_MIN_VERSION and not extra:
         # Not fatal — read_ft44.m ignores the tail of the line (line 53) —
         # but record it, since nfla shapes the wall section in later blocks.
@@ -382,6 +397,7 @@ def _read_block_values(
     read_ft44.m:155-165).
     """
     values: list[float] = []
+    block_line = 0
     while len(values) < count:
         line = fh.readline()
         if not line:
@@ -389,29 +405,38 @@ def _read_block_values(
                 f"fort.44 field {name!r}: EOF after {len(values)} of "
                 f"{count} values"
             )
+        block_line += 1
+        lineno = getattr(fh, "lineno", block_line)
         if _FIELD_TITLE_RE.match(line.strip()) is not None:
-            # Next block started before this one was complete — the size
+            # Next block started before this one was complete; the size
             # check read_ft44_rfield.m:26-27 fails in MATLAB the same way.
             raise Ft44FormatError(
                 f"fort.44 field {name!r}: found only {len(values)} of "
                 f"{count} values before the next block title"
             )
         tokens = line.split()
+        if not tokens:
+            continue  # blank line
         try:
-            parsed = [float(t) for t in tokens]
-        except ValueError:
-            # Non-numeric line (species sub-labels etc.) — stepped over by
-            # MATLAB's %e scan, recorded for the wall grouping when asked.
-            # One '(6a13)' record holds up to six labels (eirmod_extrab25.F90
-            # :312), so tokens are recorded individually; species labels
-            # never contain spaces.
-            if tokens and labels is not None:
+            parsed = parse_fortran_floats_or_label(line)
+        except ValueError as exc:
+            raise Ft44FormatError(
+                f"fort.44 field {name!r} at line {lineno}: {exc}"
+            ) from exc
+        if parsed is None:
+            if values:
+                raise Ft44FormatError(
+                    f"fort.44 field {name!r} at line {lineno}: unexpected "
+                    f"non-numeric line {line.strip()!r} after {len(values)} "
+                    f"of {count} values"
+                )
+            # Non-numeric species sub-label line before values start;
+            # recorded for wall grouping when asked.
+            if labels is not None:
                 labels.extend(tokens)
             continue
-        if not parsed:
-            continue  # blank line
         # fscanf stops mid-line once n values are in; the remainder of the
-        # line is then consumed by the next fgetl — readline already did that.
+        # line is then consumed by the next fgetl; readline already did that.
         values.extend(parsed[: count - len(values)])
     return values
 
@@ -429,7 +454,8 @@ def _reshape(values: list[float], header: Ft44Header, name: str) -> np.ndarray:
 
 def read_ft44(path: str | Path) -> Ft44:
     """Parse a complete fort.44 file (header + all field blocks + wall)."""
-    with open(path, encoding="latin-1") as fh:
+    with open(path, encoding="latin-1") as raw_fh:
+        fh = LineCounter(raw_fh)
         header = read_header(fh)
         fields, wall_dims = read_fields_and_wall_dims(fh, header)
     wall = build_wall(header, fields, wall_dims) if wall_dims else None

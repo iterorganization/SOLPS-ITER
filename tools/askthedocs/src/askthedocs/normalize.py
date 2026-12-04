@@ -1,6 +1,6 @@
-""" build-time text normalization (2026-10-21, owner-ruled).
+""" build-time text normalization.
 
-Two artifact families, measured before ruling (2026-10-21 census on
+Two artifact families, measured first (2026-10-21 census on
 the 48,033-chunk store):
 
 * LIGATURES — 1,243 chunks (2.6%) carry Unicode ligature presentation
@@ -17,8 +17,8 @@ the 48,033-chunk store):
   already exists as a corpus token — the spelling is proven by the
   corpus itself before it is written into it.
 
-NOT done (ruled out, 2026-10-21): space-split repair — no marker
-distinguishes ``sche me`` from two real adjacent words; 
+NOT done: space-split repair.  No marker
+distinguishes ``sche me`` from two real adjacent words;
 unconditional recovery enumeration is that family's mitigation.
 
 The transform is a pure function of the chunk texts: deterministic,
@@ -47,17 +47,23 @@ LIGATURES = {
     "ﬄ": "ffl",  # ﬄ
 }
 
-# word + hyphen + (optional CR) + line break + word — the extraction
-# marker for an end-of-line hyphenation split.  Both sides must be
-# token runs (letters/digits); anything else is left untouched.
-_HYPHEN_SPLIT = re.compile(r"([^\W_]+)-\r?\n([^\W_]+)")
+# word + hyphen + (optional CR) + line break + optional indent + word:
+# the extraction marker for an end-of-line hyphenation split.  Both sides
+# must be token runs (letters/digits); anything else is left untouched.
+_HYPHEN_SPLIT = re.compile(r"([^\W_]+)-\r?\n[ \t]*([^\W_]+)")
+
+# Soft hyphen (U+00AD): invisible break hint emitted by PDF/HTML sources
+# that would otherwise split one word into two FTS5 tokens.
+_SOFT_HYPHEN = "\u00ad"
 
 # token runs, the same character class the search layer extracts
 _TOKEN = re.compile(r"[^\W_]+")
 
 
 def fold_ligatures(text: str) -> str:
-    """Every ligature presentation form -> its plain spelling."""
+    """Fold Unicode ligature presentation forms and drop soft hyphens (U+00AD)."""
+    if _SOFT_HYPHEN in text:
+        text = text.replace(_SOFT_HYPHEN, "")
     for form, plain in LIGATURES.items():
         text = text.replace(form, plain)
     return text

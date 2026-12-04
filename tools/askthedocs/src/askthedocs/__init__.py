@@ -1,7 +1,7 @@
-"""askthedocs — searchable knowledge layer over the SOLPS-ITER corpus.
+"""askthedocs: searchable knowledge layer over the SOLPS-ITER corpus.
 
-One chunk store, many faces: the CLI, the solps-mcp tools, and the static
-web app all query the same SQLite FTS5 database.
+One chunk store, many faces: the CLI, the askthedocs MCP tools, and the
+local web service all query the same SQLite FTS5 database.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"

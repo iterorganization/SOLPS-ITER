@@ -2,15 +2,13 @@
 //
 // Framework-free on purpose: the page wires it to the DOM, the data
 // module supplies the transport, and the RACE DISCIPLINE lives here
-// where a delayed mock can exercise it — tests/test_instant_us003.py
-// imports THIS module in node and proves stale responses never
+// where a delayed mock can exercise it: a plain-node test
+// imports THIS module and proves
 // overwrite newer ones.  Two guards make a superseded request
 // harmless:
 //
 //   ABORT — every superseded request's AbortController fires, so the
-//           HTTP fetch dies on the wire (api mode; the static
-//           backend's runtime takes no signal, but its enrichment
-//           fetches in $lib/data.js do).
+//           HTTP fetch dies on the wire.
 //   SEQ   — a monotonic request id; a response whose id is no longer
 //           current is DROPPED even if abort arrived too late.
 //
@@ -58,7 +56,8 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 		// (c): the separate-term escape hatch rides the same state
 		didYouMean: null,
 		completionWords: [],
-		separateTerms: []
+		separateTerms: [],
+		absentLegs: []
 	};
 
 	function apply(patch) {
@@ -94,19 +93,20 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 		// submit asks the committed answer (exact only) — the head of
 		// the typing view IS the committed list, so Enter never
 		// reshuffles what the reader saw above the divider.
-		apply({ running: true, error: '', transient: false, appended: false,
+		apply({ running: true, fetchingMore: false, error: '', transient: false, appended: false,
 		        mode });
 		search(state.query.trim(),
 		       { signal: controller.signal, limit, typeahead: mode === 'typeahead' })
-			.then(({ total, rows, facets, completionsTotal, didYouMean, completionWords, separateTerms }) => {
+			.then(({ total, rows, facets, completionsTotal, didYouMean, completionWords, separateTerms, absentLegs }) => {
 				if (id !== seq) return; // stale — never overwrite
-				// facets: per-cluster chip counts from the
-				// backend; static mode returns none — normalized empty
+				// facets: per-cluster chip counts from the service
+				// (normalized empty when the answer carries none)
 				apply({ total, results: rows, facets: facets ?? [],
 				        completionsTotal: completionsTotal ?? 0,
 				        didYouMean: didYouMean ?? null,
 				        completionWords: completionWords ?? [],
 				        separateTerms: separateTerms ?? [],
+				        absentLegs: absentLegs ?? [],
 				        searched: true, appended: false, mode });
 			})
 			.catch((err) => {
@@ -122,6 +122,7 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 					didYouMean: null,
 					completionWords: [],
 					separateTerms: [],
+					absentLegs: [],
 					error: String(err?.message ?? err),
 					transient: status >= 400 && status < 500,
 					appended: false
@@ -149,6 +150,7 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 				didYouMean: null,
 				completionWords: [],
 				separateTerms: [],
+				absentLegs: [],
 				error: '',
 				transient: false,
 				fetchingMore: false, // an in-flight batch died with the clear
@@ -156,7 +158,10 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 			});
 			return;
 		}
-		if (timer) clearTimeout(timer);
+		// supersede immediately so an older in-flight response cannot land
+		// during the debounce window
+		supersede();
+		if (state.fetchingMore) apply({ fetchingMore: false });
 		timer = setTimeout(() => fire('typeahead'), debounceMs);
 	}
 
@@ -181,20 +186,18 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 	 *  tier too (its rows are part of results but not of total). */
 	function more() {
 		if (!state.query.trim() || !state.searched || state.fetchingMore) return;
-		const ceiling = state.mode === 'typeahead'
-			? state.total + state.completionsTotal
-			: state.total;
-		if (state.results.length >= ceiling) return; // exhausted
+		const exactShown = state.results.filter((r) => !r.completion).length;
+		if (exactShown >= state.total) return; // exhausted
 		supersede();
 		const id = ++seq;
 		controller = new AbortController();
 		apply({ fetchingMore: true, appended: true });
 		search(state.query.trim(), {
 			signal: controller.signal,
-			limit: state.results.length + limit,
+			limit: exactShown + limit,
 			typeahead: state.mode === 'typeahead'
 		})
-			.then(({ total, rows, facets, completionsTotal }) => {
+			.then(({ total, rows, facets, completionsTotal, absentLegs }) => {
 				if (id !== seq) return; // stale — never overwrite
 				apply({
 					total,
@@ -203,6 +206,7 @@ export function createInstantSearch({ search, debounceMs = DEBOUNCE_MS, limit = 
 					// a batch never blanks the chips: absent counts keep
 					// the ones on screen (same query, same MATCH set)
 					facets: facets ?? state.facets,
+					absentLegs: absentLegs ?? state.absentLegs,
 					searched: true,
 					appended: true
 				});

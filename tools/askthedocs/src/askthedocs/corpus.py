@@ -1,11 +1,10 @@
-"""Corpus inventory scanner).
+"""Corpus inventory scanner.
 
 Walks the SOLPS-ITER, SOLPS-GUI and SOLPS-Tutorials reference repos
-(read-only) and writes ``out/corpus.json`` — the machine-checked
-manifest of every corpus source that the extraction stories
-..005) consume.
+(read-only) and writes ``corpus.json``, the machine-checked manifest
+of every corpus source that the extractors consume.
 
-Scope rules (tutorials addition 2026-10-18):
+Scope rules:
   * extensions, matched case-insensitively: .pdf .tex .rst .log .htm
     plus the extensionless changelog ``doc/LOG`` (matched by basename).
     ``.md`` enters the corpus ONLY via the SOLPS-Tutorials repo
@@ -14,7 +13,10 @@ Scope rules (tutorials addition 2026-10-18):
     ``.html`` is deliberately NOT in scope: the scope rule counts exactly one HTML
     manual (dg_manual_1.20.htm); the 8 .html files present (MDSPLUS TCL
     model dumps, a course index page) are not corpus documents.
-  * ``runs/`` and ``.git/`` directories are pruned from the walk.
+  * ``runs/``, ``.git/`` and Python environments are pruned from the
+    walk (the quick starts make one, ``.venv``, at the clone root):
+    an installed package is not documentation, and installing one
+    must not change the corpus state.
 
 text_status taxonomy:
   * text            — plain-text formats (.tex/.rst/.log/.htm/LOG)
@@ -22,7 +24,7 @@ text_status taxonomy:
                       >= RICH_MIN_CHARS_PER_PAGE density
   * text_poor       — PDF with extractable text below that bar (the
                       ~120 figure-dump plot PDFs; excluded from corpus)
-  * needs_ocr       — the pinned scan-only documents (owner triage,
+  * needs_ocr       - the pinned scan-only documents (the
                       pinned golden; probed 2026-09-23)
   * needs_alt_extractor — pypdf cannot extract the file (constructor
                       failure or any page raising), or the pinned files
@@ -33,25 +35,27 @@ names them as the exact flagged set.  Three reproduce mechanically with
 pypdf 6.18.0 (BRAAMS/Juelich/PhD: 0 chars; Maddison: constructor
 TypeError; PFR2016: PdfReadError on a mid-document page).  IDS-PenkoMSc
 and eirene_publ extract substantial text on a full-document probe
-(332821 / 10927 chars) and are flagged by owner decision,
+(332821 / 10927 chars) and are flagged by hand,
 not by measurement; the measured evidence is kept alongside the
 flag in corpus.json (pages/chars/extraction_error fields).
 
-Schema /2): the manifest also records each repo's HEAD commit
-at scan time — including each initialized submodule's own checkout —
-under ``heads``, so citation links can pin the exact commit the corpus
+Schema /2: the manifest also records each repo's HEAD commit at scan
+time (including each initialized submodule's own checkout) under
+``heads``, so citation links can pin the exact commit the corpus
 ingested instead of a drifting branch.
 """
 
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
-import logging
 import os
-import warnings
+import socket
 from pathlib import Path
 from typing import Any
+
+from askthedocs import floor, pdffonts
 
 # --- pinned specials (pinned golden; probe 2026-09-23, pypdf 6.18.0) ---
 SPECIALS: dict[tuple[str, str], str] = {
@@ -66,16 +70,20 @@ SPECIALS: dict[tuple[str, str], str] = {
 
 # corpus file extensions, lowercased
 EXTENSIONS = frozenset({".pdf", ".tex", ".rst", ".log", ".htm"})
-# per-repo scope extensions (2026-10-18): markdown enters the corpus
-# ONLY here — the tutorials repo is MkDocs (.md sources); every other
-# repo's .md (READMEs, notes) stays out so their scope is unchanged
+# per-repo scope extensions: markdown enters the corpus ONLY here.
+# The tutorials repo is MkDocs (.md sources); every other repo's .md
+# (READMEs, notes) stays out so its scope is unchanged
 REPO_EXTENSIONS: dict[str, frozenset[str]] = {
     "SOLPS-Tutorials": EXTENSIONS | {".md"},
 }
 # extensionless changelog basename
 LOG_BASENAME = "LOG"
 # directories pruned from the walk
-PRUNED_DIRS = frozenset({".git", "runs"})
+PRUNED_DIRS = frozenset({".git", "runs", ".venv"})
+# a directory holding one of these is a Python environment, whatever
+# its name: ``python -m venv`` and every virtual-environment tool write
+# the file; the conda tools write the directory
+ENVIRONMENT_MARKERS = ("pyvenv.cfg", "conda-meta")
 
 SCHEMA = "askthedocs-corpus/2"
 
@@ -89,7 +97,7 @@ RICH_MIN_CHARS_PER_PAGE = 100
 def default_repos() -> dict[str, Path]:
     """Sibling reference repos of this checkout (workspace layout).
 
-    ``ASKTHEDOCS_REPOS_ROOT`` (absolute path) overrides the workspace
+    ``SOLPS_REPOS_ROOT`` (absolute path) overrides the workspace
     root for every repo at once — the fresh-clone corpus set indexes
     latest upstream without touching the pinned siblings, which stay
     the certified data source and are never rebuilt over.  The
@@ -98,13 +106,13 @@ def default_repos() -> dict[str, Path]:
     default siblings.
     """
     iter_root = Path(__file__).resolve().parents[3]
-    root = os.environ.get("ASKTHEDOCS_REPOS_ROOT")
+    root = os.environ.get(floor.REPOS_ENV)
     base = Path(root).expanduser().resolve() if root else iter_root
     return {
         "SOLPS-ITER": base / "SOLPS-ITER",
         "SOLPS-GUI": base / "SOLPS-GUI",
-        # 2026-10-18: the MkDocs tutorials (readthedocs
-        # solps-tutorials) — pinned like the other siblings
+        # the MkDocs tutorials (readthedocs solps-tutorials), pinned
+        # like the other siblings
         "SOLPS-Tutorials": base / "SOLPS-Tutorials",
     }
 
@@ -115,18 +123,19 @@ def _git(repo: Path, *args: str) -> str | None:
     falls back to each repo's default branch, labeled)."""
     import subprocess
     try:
-        proc = subprocess.run(["git", "-C", str(repo), *args],
-                              capture_output=True, text=True)
+        proc = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", str(repo), *args],
+            capture_output=True, text=True)
     except OSError:
         return None
     if proc.returncode != 0:
         return None
-    return proc.stdout.strip() or None
+    return proc.stdout.strip()
 
 
 def repo_heads(repos: dict[str, Path]) -> dict[str, str]:
-    """HEAD commit of every repo — and of every INITIALIZED submodule
-    inside it — at scan time).
+    """HEAD commit of every repo, and of every INITIALIZED submodule
+    inside it, at scan time.
 
     Keys are repo names; submodules are keyed ``<repo>/<submodule
     path>`` — the same namespace chunk ``source`` paths use, so the
@@ -166,30 +175,41 @@ def repo_heads(repos: dict[str, Path]) -> dict[str, str]:
 
 
 def submodule_state(repos: dict[str, Path]) -> dict[str, dict[str, bool]]:
-    """Every gitlink each repo declares, with its initialized flag.
+    """Every submodule each repo declares, with its initialized flag.
 
-    ``{repo: {"modules/<name>": initialized}}`` — the declaration list
+    ``{repo: {"modules/<name>": initialized}}``: the declaration list
     is the parent's own tree (``git ls-tree -r HEAD``, mode 160000,
-    the same read :func:`repo_heads` uses); a submodule is initialized
-    when its working directory carries a ``.git``.  This is the leg
-    truth verdicts need: a DECLARED but never-initialized
-    submodule is an absent leg (carried), whatever stray files sit in
-    its directory — only an initialized checkout's bytes were ever
-    walked.  Empty for repos git cannot answer (no git, not a repo):
-    honest absence, no guessed declarations.
+    the same read :func:`repo_heads` uses); when git cannot answer
+    (an unpacked tarball without ``.git`` or a node without git) and
+    ``.gitmodules`` stands in the repo, falls back to
+    :func:`floor.declared_submodules`. Each submodule is checked under
+    the floor's presence rule (a ``.git`` entry or the module's known
+    release-tarball content, readable). An unreadable or malformed
+    ``.gitmodules`` answers empty rather than raising.
     """
+    from askthedocs import floor
     out: dict[str, dict[str, bool]] = {}
     for repo in sorted(repos):
         base = Path(repos[repo])
-        listing = _git(base, "ls-tree", "-r", "HEAD") or ""
+        listing = _git(base, "ls-tree", "-r", "HEAD")
         declared: dict[str, bool] = {}
-        for line in listing.splitlines():
-            if not line.startswith("160000 commit "):
-                continue
-            _, _, path = line[len("160000 commit "):].partition("\t")
-            if not path:
-                continue
-            declared[path] = (base / path / ".git").exists()
+        if listing is not None:
+            for line in listing.splitlines():
+                if not line.startswith("160000 commit "):
+                    continue
+                _, _, path = line[len("160000 commit "):].partition("\t")
+                if not path:
+                    continue
+                present, readable = floor._submodule_state(base / path, path)
+                declared[path] = present and readable
+        else:
+            try:
+                paths = floor.declared_submodules(base)
+            except (OSError, configparser.Error):
+                paths = []
+            for path in paths:
+                present, readable = floor._submodule_state(base / path, path)
+                declared[path] = present and readable
         if declared:
             out[repo] = declared
     return out
@@ -197,8 +217,9 @@ def submodule_state(repos: dict[str, Path]) -> dict[str, dict[str, bool]]:
 
 
 def default_out() -> Path:
-    """<askthedocs project>/out/corpus.json."""
-    return Path(__file__).resolve().parents[2] / "out" / "corpus.json"
+    """``corpus.json`` inside the index home (honors ``--home`` / ``$ASKTHEDOCS_HOME``)."""
+    from askthedocs import locate
+    return locate.index_home() / "corpus.json"
 
 
 def classify_cluster(repo: str, rel: str) -> str:
@@ -238,22 +259,6 @@ def classify_pdf_status(pages: int | None, chars: int | None,
     return "text_poor"
 
 
-def probe_pdf(path: Path,
-              on_page=None) -> tuple[int | None, int | None, str | None]:
-    """Extract (pages, chars, error) with pypdf (thin wrapper over the
-    shared single-visit page extractor; the numbers are what the
-    richness classification records).
-
-    An error on ANY page marks the whole file: even partial extractability
-    means pypdf is not a viable extractor for it (PFR2016 reads fine until
-    a malformed mid-document content stream raises PdfReadError).
-    """
-    from askthedocs import extract
-    _texts, pages, chars, error = extract.extract_pdf_pages(path,
-                                                            on_page=on_page)
-    return pages, chars, error
-
-
 def sha256_file(path: Path, on_chunk=None) -> str:
     """Content hash; *on_chunk*, when given, is called per 1 MiB block
     with the block length (the read display's per-file byte bar)."""
@@ -272,15 +277,26 @@ def is_corpus_file(name: str, repo: str | None = None) -> bool:
     return ext in allowed or name == LOG_BASENAME
 
 
+def is_environment(path: Path) -> bool:
+    """A Python environment's own directory, known by its marker.
+
+    Asked only where the scan may look: for a folder nobody may enter
+    the answer is no on every Python (``Path.exists`` raises there
+    before 3.14), and the walk then skips the folder by itself."""
+    return any(os.path.exists(path / marker) for marker in ENVIRONMENT_MARKERS)
+
+
 def walk_sources(repos: dict[str, Path]):
     """Yield (repo, rel-path, path) for every corpus file in scope, in
-    scan order (sorted repos, sorted walk). ``scan`` and the 
+    scan order (sorted repos, sorted walk). ``scan`` and the
     build manifest share this walk, so the scope is defined once —
     hashing-only consumers never pay the pypdf probe."""
     for repo in sorted(repos):
         base = Path(repos[repo])
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in PRUNED_DIRS)
+            dirnames[:] = sorted(d for d in dirnames
+                                 if d not in PRUNED_DIRS
+                                 and not is_environment(Path(dirpath) / d))
             for name in sorted(filenames):
                 if not is_corpus_file(name, repo):
                     continue
@@ -381,7 +397,8 @@ def scan(repos: dict[str, Path],
             else:
                 _on_page = None
             texts, pages, chars, error = extract.extract_pdf_pages(
-                path, on_page=_on_page)
+                path, on_page=_on_page,
+                font_tables=pdffonts.tables_for(repo, rel))
             record["pages"] = pages
             record["chars"] = chars
             record["extraction_error"] = error
@@ -438,7 +455,18 @@ def scan(repos: dict[str, Path],
 
 
 def write_manifest(manifest: dict[str, Any], out_path: Path) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=1, sort_keys=False)
-        fh.write("\n")
+    out_path = Path(out_path)
+    floor.ensure_private_dir(out_path.parent)
+    tmp = out_path.with_name(
+        f".{out_path.name}.{socket.gethostname()}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=1, sort_keys=False)
+            fh.write("\n")
+        os.replace(tmp, out_path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise

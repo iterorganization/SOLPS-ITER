@@ -37,9 +37,10 @@ Mesh layout produced (ITER 90x36 single-null family, nncut=2 cuts):
 """
 
 import math
-import re
 
 import numpy as np
+
+from solps_reader._fortran_float import parse_fortran_floats
 
 
 def read_fort30(path):
@@ -50,7 +51,7 @@ def read_fort30(path):
     ip=0..NP2ND-1 (column ip+1); values in metres.
     npoint: list of (start, end) 1-based column ranges per poloidal patch.
     """
-    with open(path) as fh:
+    with open(path, encoding="latin-1") as fh:
         lines = fh.read().splitlines()
 
     pos = 1  # line 0 is the 'Geometry from B2' title (skipped, :302)
@@ -75,11 +76,13 @@ def read_fort30(path):
     # only distinguishes E15.7/E16.8; plain split parses both)
     recs = []
     while pos < len(lines):
-        xs = lines[pos].split()
-        if len(xs) != 4:
+        try:
+            xrow = parse_fortran_floats(lines[pos])
+        except ValueError:
             break
-        xrow = [float(t) for t in xs]
-        yrow = [float(t) for t in lines[pos + 1].split()]
+        if len(xrow) != 4:
+            break
+        yrow = parse_fortran_floats(lines[pos + 1])
         recs.append((xrow, yrow))
         pos += 2
     if len(recs) != dimxh * dimyh:
@@ -190,7 +193,7 @@ def surface_area(xpol, ypol, idimp, inump, a, b, factor=None):
 
 
 # ITER block-3a family windows (input.dat cards; windows verified to align
-# with the LINDA patch boundaries — FORMATS.md "Stratum-segment geometry").
+# with the LINDA patch boundaries).
 # (name, idimp, inump, a, b) in 1-based mesh indices; order == card order.
 ITER_SURFACES = [
     ("Core side 1", 1, 1, 22, 72),
@@ -231,20 +234,3 @@ def block3a_wlareas(wall):
         raise ValueError(
             f"wall nsts {wall.nsts} != {len(ITER_SURFACES)} block-3a cards")
     return [float(wall.wlarea[wall.nlim + i]) for i in range(len(ITER_SURFACES))]
-
-
-def run_gate(fort30_path, golden_areas):
-    """Area gate: recompute wlarea of the six 3a surfaces from fort.30 and
-    compare to the fort.44 goldens (m^2). Returns list of result dicts."""
-    xpol, ypol, npoint, dimxh, dimyh = read_fort30(fort30_path)
-    factor = torus_factor()
-    out = []
-    for (name, idimp, inump, a, b), gold in zip(ITER_SURFACES, golden_areas):
-        got = surface_area(xpol, ypol, idimp, inump, a, b, factor)
-        rel = (abs(got - gold) / gold if gold
-               else (0.0 if got == gold else float("inf")))
-        out.append({
-            "surface": name, "got_m2": got, "golden_m2": gold,
-            "rel": rel,
-        })
-    return out

@@ -9,21 +9,19 @@ default}]  (the citation -> runs direction; keys are exactly askthedocs
 source_switch section names, i.e. switches.json `switch` names — zero
 fuzzy matching).
 
-`default` (SwitchDefaults, additive — schema stays /1 per the
-FORMATS.md additive-key pattern) is the inventory row's default string
+`default` (SwitchDefaults, additive: schema stays /1, keys only ever
+added) is the inventory row's default string
 VERBATIM, usable values and prose ("See description…") alike; a null
 inventory default is stored as null; the two unknown_to_inventory names
 carry NO default key.  Display-only, never re-compared: vs_default
 classifications stay exactly the rules above, and the parity
 between the two (same|differs <=> non-null default, no_default <=>
-null, unknown <=> key absent) is pinned in tests/test_switchsets.py so
+null, unknown <=> key absent) always holds, so
 display and classification can never drift.  No defensive
-transformation: today's inventory carries ZERO single-quoted defaults
-(892 checked, 2026-09-29) — the note about unquoting belonged
-to a different consumption layer and is corrected here.
+transformation: a default is stored as b2input.xml gives it,
+quotes or no quotes, and nothing is stripped.
 
-All rules are the recon (FORMATS.md "SwitchJoin recon"),
-cited per rule:
+All rules, cited one by one:
 
 - Effective deck: whole-file vpath shadowing — runs/Makefile:131
   (`vpath %.dat .:$(baserundir)`) searches the run dir FIRST, the family
@@ -50,11 +48,11 @@ cited per rule:
   deck author's own deactivation spelling.  Such lines are excluded
   from the switch map and every count/classification, and recorded
   VERBATIM (name and value, same read as an active switch) in the
-  per-run `commented_out` group — never silently dropped.  A VALUE
+  per-run `commented_out` group, never silently dropped.  A VALUE
   starting with `#` (`'name' '#value'`) is NOT commented out: the
   solver stores the value, and a numeric read of it stops the run at
   startup ("invalid stored value", ipgeti.F/ipgetr.F err=91
-  xerrab), so the line stays a visible set switch — a never-working
+  xerrab), so the line stays a visible set switch: a never-working
   value has diagnostic value.  Only provably-inert spellings are
   hidden: the line-initial `#` comment (already skipped above) and
   this in-name `#`.
@@ -69,51 +67,273 @@ cited per rule:
   b2input.xml quoting — unquoted first); if BOTH sides parse as Fortran
   reals (`D`/`d` -> `E`; the solver's re-read is e32.0, ipgetr.F:22) ->
   numeric equality; else exact string equality.  Enum:
-  same | differs | no_default_in_inventory (in the 892-name inventory
+  same | differs | no_default_in_inventory (in the inventory
   but documented:false, default null — known read, no default recorded;
   distinct from unknown_to_inventory, census) |
   unknown_to_inventory (absent from the inventory — honest version
   drift, listed verbatim, never dropped).
 
-Cross-repo input ../askthedocs/out/switches.json is READ-ONLY; if it is
-not built this script dies naming it — never partial output.  Deck
-bytes decode as latin-1 (1:1 byte map, never fails; one AUG deck
-carries a U+2116 glyph on a junk post-endphy line — ignored by the
+The switch inventory is BUILT here, never read from a sibling: the
+byte-identical twin module both packages ship
+(solps_reader.switch_inventory) reads the checkout's own B2.5 sources
+(the Fortran read-site census plus the b2input.xml documented
+defaults).  Freshness: the switch sources are fingerprinted (a stat
+fingerprint, schema-stamped) at every build.  Unchanged sources reuse
+the cached inventory; moved sources rebuild it BEFORE any
+classification, so a build always classifies against the code it is
+built from.  The inventory's folder is <sources dir>/inventory/, given by
+--sources (the placement doctrine; direct calls default beside the
+default sources file, the same rule the analysis cache follows).  No
+resolvable checkout, a checkout whose B2.5 submodule was never
+initialized, or a switch documentation the reader can no longer read
+(broken XML, no module named b2mn.dat, the switch element renamed):
+the build CONTINUES with a named absence (every run catalogs without
+its switch set; the reason and the remedy ride the artifact and the
+pages; never a partial classify, never a traceback).  At every build
+the lines of the reading check (solps_reader.b2_5_drift) precede the
+inventory's status when the modules/B2.5 of the checkout is not the
+one the expected manifest beside this builder records.
+Deck bytes decode as latin-1 (1:1 byte map, never fails; one AUG deck
+carries a U+2116 glyph on a junk post-endphy line, ignored by the
 scan, and names/values are pure ASCII, proven by the b2mn.prt
 parity).  Deterministic: sorted structures, sort_keys JSON, no
 timestamps.  Run with the SOLPS-Reader venv interpreter (house rule).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
 from collections import Counter
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
-from build_manifests import default_examples, find_run_dirs, md5_of
+
+def _is_file_quiet(path: Path) -> bool:
+    """``is_file()`` that answers False on a denied path instead of
+    raising: on some Python versions the floor's denial raises where
+    3.13+ answers False.  A family whose baserun cannot be read
+    carries no base-deck entry (the honest absence), and the denial
+    itself is already named by the manifests stage."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+from build_manifests import find_run_dirs, md5_of
 import runs_source
+from solps_reader import b2_5_drift, catalog_sources, floor, switch_inventory
 
 HERE = Path(__file__).resolve().parent
-ASKTHEDOCS = HERE.parents[1] / "askthedocs"
-INVENTORY = ASKTHEDOCS / "out" / "switches.json"
-#: pinned copy of the switch inventory, shipped in this tree so the
-#: rebuild works standalone; the live sibling is preferred when present.
-#: Same bytes either way (md5-proven), so the artifact never differs.
-VENDORED_INVENTORY = HERE / "data" / "askthedocs-switch-inventory.json"
-
-
-def resolve_inventory() -> Path:
-    """Live askthedocs sibling first; vendored pinned copy as fallback."""
-    if INVENTORY.is_file():
-        return INVENTORY
-    if VENDORED_INVENTORY.is_file():
-        return VENDORED_INVENTORY
-    raise SystemExit(
-        f"inventory missing: {rel_path(INVENTORY)} not built and no "
-        f"vendored copy at {rel_path(VENDORED_INVENTORY)}; run the "
-        "askthedocs build first; refusing to emit partial output")
 OUT = HERE / "out"
+
+#: the inventory folder rides the sources file's directory (the
+#: placement doctrine: the CLI hands --sources down, so a builder
+#: subprocess never guesses a home; a direct call defaults beside the
+#: default sources file, the same rule the analysis cache follows)
+INVENTORY_NAME = "inventory"
+
+#: freshness version of the fingerprint record itself; bump when the
+#: fingerprint's inputs change meaningfully (the twin's SCHEMA rides
+#: the record too, so an extraction change already invalidates)
+FP_SCHEMA = "catalog-switch-fingerprint/1"
+
+
+def inventory_dir(sources_file: Path | None = None) -> Path:
+    """<sources dir>/inventory/: where the built switches.json and its
+    fingerprint live."""
+    base = (Path(sources_file).expanduser() if sources_file is not None
+            else catalog_sources.sources_path()).parent
+    return base / INVENTORY_NAME
+
+
+def fingerprint_sources(iter_repo: Path) -> str:
+    """Stat fingerprint over exactly the files the twin reads: the two
+    documentation files plus every .F/.F90 under modules/B2.5/src.
+    A touched, added, or deleted source moves it; two untouched
+    copies of one tree agree."""
+    h = hashlib.sha256(
+        f"{FP_SCHEMA}\n{switch_inventory.SCHEMA}\n".encode("utf-8"))
+    files = [iter_repo / rel for rel in (switch_inventory.B2INPUT,
+                                         switch_inventory.ENTITIES)]
+    files = [p for p in files if p.is_file()]
+    src_root = iter_repo / switch_inventory.B2_SRC
+    files.extend(p for p in src_root.rglob("*")
+                 if p.suffix in switch_inventory.FORTRAN_EXTS)
+    for p in sorted(files, key=lambda q: q.relative_to(iter_repo).as_posix()):
+        st = p.stat()
+        h.update(f"{p.relative_to(iter_repo).as_posix()}\x00"
+                 f"{st.st_size}\x00{st.st_mtime_ns}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+class InventoryMissing(Exception):
+    """No usable switch inventory: *reason* names what is missing,
+    *remedy* the command that fixes it (the named-absence story the
+    build continues with; never a traceback, never a partial
+    classify)."""
+
+    def __init__(self, reason: str, remedy: str):
+        super().__init__(reason)
+        self.reason = reason
+        self.remedy = remedy
+
+
+def _said(catalog_tree: Path, iter_path: Path, counts: dict,
+          status: str, *, cache_dir: Path | None = None) -> str:
+    """The status line of the inventory, preceded by the lines of the
+    reading check when the ``modules/B2.5`` of the checkout is not the
+    one the expected manifest of *catalog_tree* records."""
+    lines = b2_5_drift.notice(catalog_tree, iter_path, here=counts,
+                              cache_dir=cache_dir)
+    return "\n".join([*lines, status])
+
+
+def _module_holds_other_names(iter_path: Path) -> bool:
+    """True when the module b2mn.dat of ``b2input.xml`` holds elements
+    yet yielded zero documented switches: either the ``switch`` element
+    was renamed, or the ``name`` child inside ``switch`` was renamed.
+    A module with no element at all documents no switch and is not a
+    defect."""
+    try:
+        xml_path = iter_path / switch_inventory.B2INPUT
+        ent_path = iter_path / switch_inventory.ENTITIES
+        root = ET.fromstring(switch_inventory._expand_entities(
+            xml_path.read_text(encoding="utf-8"),
+            ent_path.read_text(encoding="utf-8") if ent_path.is_file() else ""))
+    except (ET.ParseError, OSError, UnicodeDecodeError, ValueError):
+        return False
+    for module in root.findall("module"):
+        if module.get("name") == "b2mn.dat":
+            if not list(module):
+                return False
+            switches = module.findall(".//switch")
+            if not switches:
+                return True
+            return not any((sw.findtext("name") or "").strip()
+                           for sw in switches)
+    return False
+
+
+def ensure_inventory(inv_dir: Path) -> tuple[Path, str]:
+    """Freshness-gated inventory build through the twin.
+
+    Returns (switches.json path, status line for stdout).  Reuses the
+    cached copy when the switch sources' fingerprint matches; rebuilds
+    and rewrites it when they moved.  The crash-safe order writes the
+    inventory first and the fingerprint after, so an interrupted write
+    can only cost a rebuild, never a stale classify.  Raises
+    InventoryMissing when no checkout resolves, when the checkout
+    carries no b2input.xml, or when the switch documentation can no
+    longer be read.  The status line carries the lines of the reading
+    check first when the modules/B2.5 of the checkout is not the one
+    the expected manifest beside this builder records.
+    """
+    try:
+        _root, iter_path, via = floor.discover()
+    except floor.FloorError as exc:
+        raise InventoryMissing(
+            f"no SOLPS-ITER checkout the search could find "
+            f"({exc})",
+            "use a checkout the tools can find (Quick start in the "
+            "README names the clone), or point "
+            f"${floor.REPOS_ENV} at it") from exc
+    if not (iter_path / switch_inventory.B2INPUT).is_file():
+        if (iter_path / b2_5_drift.SUBMODULE / ".git").exists():
+            # the submodule stands initialized and its documentation is
+            # gone: B2.5 moved it
+            raise InventoryMissing(
+                f"{switch_inventory.B2INPUT} is not in this checkout",
+                "if B2.5 moved its switch documentation, a newer "
+                "version of solps-reader may know where")
+        raise InventoryMissing(
+            f"the checkout at {iter_path} carries no "
+            f"{switch_inventory.B2INPUT} (the B2.5 submodule looks "
+            "uninitialized)",
+            f"run: git -C {iter_path} submodule update --init "
+            "modules/B2.5")
+    try:
+        inv_dir.mkdir(parents=True, exist_ok=True)
+        inv_path = inv_dir / "switches.json"
+        fp_path = inv_dir / "switches-fingerprint.json"
+        fp = fingerprint_sources(iter_path)
+    except OSError as exc:
+        raise InventoryMissing(
+            f"cannot read B2.5 switch sources or create inventory folder "
+            f"({exc})",
+            "check permissions on modules/B2.5 and the catalog home") from exc
+    try:
+        rec = json.loads(fp_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rec = None
+    if (rec is not None and inv_path.is_file()
+            and rec.get("fp_schema") == FP_SCHEMA
+            and rec.get("twin_schema") == switch_inventory.SCHEMA
+            and rec.get("fingerprint") == fp):
+        try:
+            cached = json.loads(inv_path.read_text(encoding="utf-8"))
+            here = cached["counts"]
+            if (isinstance(cached, dict) and isinstance(here, dict)
+                    and isinstance(cached.get("switches"), list)
+                    and all(k in here
+                            for k in ("switches", "documented", "read_sites"))):
+                return inv_path, _said(
+                    HERE, iter_path, here,
+                    "switch inventory: reused, sources unchanged",
+                    cache_dir=inv_dir)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    try:
+        inv = switch_inventory.inventory(iter_path)
+    except ET.ParseError as exc:
+        raise InventoryMissing(
+            f"{switch_inventory.B2INPUT} is not well-formed XML "
+            f"(line {exc.position[0]}, column {exc.position[1]})",
+            "the file is broken in this checkout") from exc
+    except UnicodeDecodeError as exc:
+        bad = switch_inventory.B2INPUT
+        try:
+            (iter_path / switch_inventory.B2INPUT).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            bad = switch_inventory.B2INPUT
+        except OSError:
+            pass
+        else:
+            bad = switch_inventory.ENTITIES
+        raise InventoryMissing(
+            f"{bad} is not text in UTF-8 ({exc.reason})",
+            "the file is broken in this checkout") from exc
+    except (StopIteration, ValueError):
+        raise InventoryMissing(
+            f"{switch_inventory.B2INPUT} holds no module named b2mn.dat",
+            "if B2.5 moved its switch documentation, a newer version "
+            "of solps-reader may know where") from None
+    except OSError as exc:
+        raise InventoryMissing(
+            f"cannot read B2.5 switch sources in {iter_path} ({exc})",
+            "check permissions on modules/B2.5 and retry") from exc
+    if inv["counts"]["documented"] == 0 and _module_holds_other_names(iter_path):
+        raise InventoryMissing(
+            f"{switch_inventory.B2INPUT} holds no switch in its module "
+            "named b2mn.dat (its elements are named differently)",
+            "if B2.5 changed its switch documentation, a newer version "
+            "of solps-reader may know where")
+    try:
+        switch_inventory.write_inventory(inv, inv_path)
+        fp_path.write_text(json.dumps({
+            "fp_schema": FP_SCHEMA,
+            "twin_schema": switch_inventory.SCHEMA,
+            "fingerprint": fp}, indent=1, allow_nan=False) + "\n",
+            encoding="utf-8")
+    except OSError as exc:
+        raise InventoryMissing(
+            f"cannot write cached switch inventory under {inv_dir} ({exc})",
+            "check permissions or free space in the catalog home") from exc
+    return inv_path, _said(HERE, iter_path, inv["counts"],
+                           f"switch inventory: built from {iter_path} "
+                           f"({inv['counts']['switches']} switches)",
+                           cache_dir=inv_dir)
 
 SCHEMA = "catalog-switchsets/1"
 VS_DEFAULT_VALUES = (
@@ -149,7 +369,7 @@ RULES = {
         "a switch line whose quoted NAME starts with '#' is commented "
         "out: the solver stores it under the hashed name (ipsetc, "
         "verbatim) but no consumer ever queries a '#'-name (ipgetc "
-        "no-op, b2mod_ipmain.F:140-141), so it is inert — excluded "
+        "no-op, b2mod_ipmain.F:140-141), so it is inert; excluded "
         "from the switch map, the unknown ledger, and every count, "
         "kept verbatim in the per-run commented_out group. A VALUE "
         "starting with '#' is NOT commented out: the solver stores it, "
@@ -191,7 +411,7 @@ def parse_deck(
     b2mnds.F post-*endphy scan (rules cited in the module docstring),
     plus one record per switch line the scan could not read:
     {"line": <1-based number>, "reason": <plain words>}, plus the
-    commented-out map {lowercased '#'-name: stripped value} — switch
+    commented-out map {lowercased '#'-name: stripped value}: switch
     lines whose quoted NAME starts with '#' (inert by construction;
     see the module docstring's commented-out rule).  Commented-out
     lines are read with the SAME two-token read as active switches
@@ -248,7 +468,7 @@ def parse_deck(
         else:
             value = rest.split()[0]
         # the commented-out rule: the quoted NAME starts with '#'
-        # (a VALUE starting with '#' stays a normal set switch — the
+        # (a VALUE starting with '#' stays a normal set switch; the
         # stance and its startup-stop reason live in the rules text)
         if name.startswith("#"):
             commented[name.lower()] = value.strip()
@@ -299,8 +519,8 @@ class MissingDeckError(RuntimeError):
     """A run (and its family baserun) carries no b2mn.dat at all.
 
     The deck is an input, not an output: a run can exist without one.
-    The build treats it as a named per-run absence (D-162's b2time
-    precedent), never a fatal error — one deck-less run must not cost
+    The build treats it as a named per-run absence (the same treatment
+    a missing b2time history gets), never a fatal error: one deck-less run must not cost
     the other several hundred their switch sets.
     """
 
@@ -320,30 +540,24 @@ def effective_b2mn(run_dir: Path) -> tuple[Path, str]:
    )
 
 
-def rel_path(path: Path) -> str:
-    """Repo-relative display path (stable, no machine absolute paths);
-    falls back to the path as given when it sits outside the tree (e.g.
-    the missing-inventory error must still NAME its path, not crash)."""
-    try:
-        return "../" + path.relative_to(HERE.parents[1]).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def build(inventory_path: Path | None = None,
-          groups: list[dict] | None = None) -> dict:
+def build(groups: list[dict] | None = None,
+          inventory_path: Path | None = None) -> dict:
     """Assemble the catalog-switchsets/1 artifact dict over the
     display-ordered catalog groups (sick groups skipped — the
-    resolver already named them)."""
+    resolver already named them).  *inventory_path* is the cached
+    switches.json ensure_inventory() resolved; a caller with no
+    inventory uses build_absent() instead."""
     if groups is None:
         groups = runs_source.resolve_groups()
     if inventory_path is None:
-        inventory_path = resolve_inventory()
+        raise SystemExit(
+            "inventory missing: no path given (the inventory state is "
+            "inconsistent?); delete the inventory folder and "
+            "rebuild")
     if not inventory_path.is_file():
         raise SystemExit(
-            f"inventory missing: {rel_path(inventory_path)} not built; "
-            "run the askthedocs build first; refusing to emit partial output"
-       )
+            f"inventory missing: {inventory_path} vanished between "
+            "resolution and read; rebuild")
     inv = json.loads(inventory_path.read_bytes().decode("latin-1"))
     by_name = {s["switch"]: s for s in inv["switches"]}
 
@@ -354,7 +568,14 @@ def build(inventory_path: Path | None = None,
     effective: dict[str, dict] = {}
     absent: dict[str, str] = {}
     for root, group_slug, run_dir in walk:
-        name = f"{group_slug}/{run_dir.relative_to(root)}"
+        rel = run_dir.relative_to(root)
+        if not rel.parts:
+            print(
+                f"error: {root} is itself a single run; add its parent folder instead",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        name = f"{group_slug}/{rel.as_posix()}"
         try:
             deck_file, source = effective_b2mn(run_dir)
         except MissingDeckError as exc:
@@ -424,7 +645,7 @@ def build(inventory_path: Path | None = None,
             "md5": md5_of(deck_file), "source_file": source,
         }
 
-    # family base decks (the landing redesign, checkpoint B): the
+    # family base decks: the
     # baserun deck parsed ONCE per family — the reference the run
     # pages' vs-base delta reads.  Whole-file shadowing makes this
     # the honest base: a run with its own b2mn.dat REPLACES the deck
@@ -437,12 +658,13 @@ def build(inventory_path: Path | None = None,
     families_failed: set[str] = set()
     for root, group_slug, run_dir in walk:
         rel = run_dir.relative_to(root)
-        fam_key = (f"{group_slug}/{rel.parts[1]}" if len(rel.parts) > 2
-                   else f"{group_slug}/{rel.parts[0]}")
+        if not rel.parts:
+            continue
+        fam_key = f"{group_slug}/{rel.parts[0]}"
         if fam_key in family_decks or fam_key in families_failed:
             continue
-        deck_file = run_dir.parent / DECK_DIR / "b2mn.dat"
-        if not deck_file.is_file():
+        deck_file = root / rel.parts[0] / DECK_DIR / "b2mn.dat"
+        if not _is_file_quiet(deck_file):
             continue
         try:
             fam_switches, fam_skipped, fam_commented = parse_deck(
@@ -517,10 +739,13 @@ def build(inventory_path: Path | None = None,
         "vs_default_values": list(VS_DEFAULT_VALUES),
         "provenance": {
             "inventory": {
-                # the origin that fed THIS build, tree-relative when the
-                # sibling stands, the vendored name otherwise — never a
-                # machine absolute path
-                "path": rel_path(inventory_path),
+                # content identity only, never a machine path: the
+                # artifact stays byte-identical whether the cached
+                # inventory was freshly built or reused (the golden
+                # gate depends on that); the built-or-reused verdict
+                # is a stdout line, not artifact state
+                "origin": ("built from the checkout's B2.5 sources "
+                           "(modules/B2.5/src) at catalog build"),
                 "schema": inv["schema"],
                 "bytes": inventory_path.stat().st_size,
                 "md5": md5_of(inventory_path),
@@ -553,6 +778,47 @@ def build(inventory_path: Path | None = None,
     }
 
 
+def build_absent(groups: list[dict] | None,
+                 absence: InventoryMissing) -> dict:
+    """The named-absence artifact: no switch inventory could be built,
+    and the build continues (the designed degradation).  Every cataloged
+    run lands in the absent ledger with the reason and remedy, so each
+    run page states it; the artifact keeps build()'s exact top-level
+    shape (a test pins the key set), so every consumer renders it
+    unchanged."""
+    if groups is None:
+        groups = runs_source.resolve_groups()
+    walk = [(g["path"], g["slug"], run_dir)
+            for g in groups if g["status"] == "ok"
+            for run_dir in find_run_dirs(g["path"])]
+    absent = {
+        f"{group_slug}/{run_dir.relative_to(root).as_posix()}":
+            f"no switch inventory: {absence.reason} ({absence.remedy})"
+        for root, group_slug, run_dir in walk}
+    return {
+        "schema": SCHEMA,
+        "vs_default_values": list(VS_DEFAULT_VALUES),
+        "provenance": {
+            "inventory": {"origin": "absent",
+                          "reason": absence.reason,
+                          "remedy": absence.remedy},
+            "rules": dict(RULES),
+            "effective_b2mn": {},
+        },
+        "runs": {},
+        "absent": absent,
+        "family_decks": {},
+        "inverted_index": {},
+        "documented_not_set": [],
+        "counts": {**{v: 0 for v in VS_DEFAULT_VALUES},
+                   "runs": 0,
+                   "absent_runs": len(absent),
+                   "distinct_switches_set": 0,
+                   "documented_switches": 0,
+                   "documented_not_set": 0},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     global OUT
     import argparse
@@ -573,8 +839,8 @@ def main(argv: list[str] | None = None) -> int:
                          "builds with this)")
     ap.add_argument("--out", metavar="PATH", default=None,
                     help="the out tree to write (default: this catalog "
-                         "tree's out/; the CLI seats user builds in the "
-                         "per-user share instead)")
+                         "tree's out/; the CLI writes a user's builds to "
+                         "the per-user share instead)")
     ap.add_argument("--sources", metavar="PATH", default=None,
                     help="the sources file (default: the per-user "
                          "share; the CLI hands its resolved path down "
@@ -591,13 +857,23 @@ def main(argv: list[str] | None = None) -> int:
     except runs_source.RunsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    art = build(groups=groups)
+    inv_dir = inventory_dir(Path(args.sources).expanduser()
+                          if args.sources else None)
+    try:
+        inv_path, status = ensure_inventory(inv_dir)
+    except InventoryMissing as exc:
+        print(f"note: {exc.reason}; switch classification skipped; "
+              f"{exc.remedy}")
+        art = build_absent(groups, exc)
+    else:
+        print(status)
+        art = build(groups, inv_path)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "switchsets.json").write_text(
-        json.dumps(art, indent=2, sort_keys=True) + "\n"
+        json.dumps(art, indent=2, sort_keys=True, allow_nan=False) + "\n"
    , encoding="utf-8")
     c = art["counts"]
-    skipped = (f", {c['absent_runs']} without a deck (skipped)"
+    skipped = (f", {c['absent_runs']} without a switch set (skipped)"
                if c.get("absent_runs") else "")
     lines = (f", {c['skipped_switch_lines']} unreadable deck lines "
              "skipped" if c.get("skipped_switch_lines") else "")

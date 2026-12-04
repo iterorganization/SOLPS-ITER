@@ -1,4 +1,4 @@
-"""An unreadable source no longer voids the build: skip-and-name.
+"""An unreadable source does not void the build: skip-and-name.
 
 One file the reader cannot decode is skipped, named on its own line
 in the completion block, recorded with its reason in the summary

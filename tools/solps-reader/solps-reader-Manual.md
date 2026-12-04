@@ -2,7 +2,7 @@
 
 This is the deep guide. The quick start lives in the README beside this file.
 
-One package, two tools. **SOLPS-Reader** reads five families of SOLPS-ITER output files, natively from the bytes, at any path. Your own runs read the same way, verified value by value against real ITER data. It needs only numpy and matplotlib: no netCDF4, no scipy, no MATLAB.
+One package, two tools. **SOLPS-Reader** reads five families of SOLPS-ITER output files, natively from the bytes, at any path. Your own runs read the same way, verified value by value against real ITER data. It needs only numpy, matplotlib, Pillow, and scipy: no netCDF4, no MATLAB.
 
 The **run catalog** is the second tool: a machine-verifiable provenance-and-quality record over the public example runs and your own, browsable as a static site that opens with zero prerequisites.
 
@@ -31,11 +31,11 @@ The **run catalog** is the second tool: a machine-verifiable provenance-and-qual
 
 ### What you receive
 
-One package: the readers (the CLI, the fourteen-tool MCP server), and the run catalog. The catalog's compiled pages ship in this tree (`tools/solps-reader/catalog/out/site/index.html`): static HTML with inline SVG and self-hosted fonts, no server, no network requests, fully usable offline and with scripts off. The run data behind them does not ship: the examples are located automatically on your machine (the rules sit in "The catalog in depth"), and one more command turns your own runs into the same pages.
+One package: the readers (the CLI, the fourteen-tool MCP server), and the run catalog. The catalog ships as no pages at all: a catalog is a build product, static HTML with inline SVG and self-hosted fonts once built, no server, no network requests, fully usable offline and with scripts off. The run data never ships either: the examples are located on your machine when you want them (the rules sit in "The catalog in depth"), the bundled gallery builds synthetic runs through the real path for a zero-setup look, and one more command turns your own runs into the same pages.
 
 ### Prerequisites
 
-Python 3.10 or newer (developed and frozen on 3.14 / numpy 2.5 / matplotlib 3.11). The repository this folder lives in: a clone of SOLPS-ITER with its submodules initialized. The `adas` submodule is excepted. It is pinned non-public, and nobody can initialize it. Everything else installs automatically: numpy, matplotlib, the MCP runtime.
+Python 3.10 or newer (developed and frozen on 3.14 / numpy 2.5 / matplotlib 3.11). The repository this folder lives in: a clone of SOLPS-ITER with its submodules initialized. The `adas` submodule is excepted. It is pinned non-public, and nobody can initialize it. Everything else installs automatically: numpy, matplotlib, Pillow, and scipy.
 
 ### The three commands
 
@@ -47,7 +47,7 @@ python3 -m venv .venv
 .venv/bin/solps-reader setup
 ```
 
-`setup` verifies the SOLPS-ITER checkout (the clone and its submodules complete) and prints where it found it. The same gate fires on the CLI's analysis commands and at the MCP server's start. A missing or half-initialized checkout is refused loudly, the remedy named in the message.
+`setup` verifies the SOLPS-ITER checkout (the clone and its submodules complete) and prints where it found it. The same check runs on the CLI's analysis commands and at the MCP server's start. A missing or half-initialized checkout is refused loudly, the remedy named in the message.
 
 The virtual environment is the isolation guarantee. Everything this package needs installs inside `.venv`, so nothing it installs can affect any other Python on the machine, and no package held by any other Python can affect it.
 
@@ -67,7 +67,7 @@ The five families, and the module that reads each:
 
 The reader is the first tool: it parses run output files, at any path, on demand. This section will cover: a real-data quickstart, the conventions you need before comparing files, the deepest family, then the three references (CLI, Python, MCP).
 
-Every parsing rule is taken from the MATLAB reference readers in `SOLPS-ITER/scripts/MatlabPostProcessing/IO/` and cross-checked against the Fortran writers: the `b2fplasma` family from the Fortran reader side itself (the `b2uf`/`b2fu` converter pair and the modules behind it; no MATLAB reader exists for it). All readers are verified against real ITER divertor data (case `ITER_2275`, D-only, 20 MW) with byte-level golden values.
+Every parsing rule is taken from the MATLAB reference readers in `SOLPS-ITER/scripts/MatlabPostProcessing/IO/` and cross-checked against the Fortran writers: the `b2fplasma` family from the Fortran reader side itself (the `b2uf`/`b2fu` converter pair and the modules behind it; no MATLAB reader exists for it). All readers are verified against real ITER divertor data (case `ITER_2275`, D-only, 20 MW) with byte-level reference values.
 
 SOLPS-Reader is **read-only, forever**: it never writes or modifies SOLPS output files.
 
@@ -158,7 +158,7 @@ solps-reader ft44 summary <path/to/fort.44>
 ```bash
 # worked example: the fort.44 header, species, and field table
 $ .venv/bin/solps-reader ft44 summary run_restart/fort.44
-fort.44: fort.44
+fort.44: run_restart/fort.44
 grid         nx=90 ny=36
 version      20240627 (git 68af8ded)
 species      natm=1 nmol=1 nion=1 nfla=1
@@ -172,6 +172,7 @@ dab2             3240     0.000000e+00     1.389240e+20     1.975206e+18
 tab2             3240     1.602177e-25     3.075588e-16     1.159293e-17
 ...
 wldnek(0)         186    -2.284505e+05     5.384852e+05     6.884977e+03
+...
 wldnek(  1)       186    -1.057191e+05     4.211370e+05     2.509004e+03
 ```
 ---
@@ -356,7 +357,7 @@ species      ns=2
 time         5.000000e-04 s
 fields       48
 
-name           size              min              max              mean
+name           size              min              max             mean
 na             6992     1.000000e+04     5.962099e+20     1.170597e+19
 ne             3496     2.430964e+16     5.962099e+20     2.341195e+19
 ua             6992    -1.228353e+05     5.391190e+04     1.481227e+03
@@ -381,6 +382,7 @@ solps-reader state diff <path/to/b2fstate A> <path/to/b2fstate B> [options]
 | `--geometry B2FGMTRY` | no | the b2fgmtry file: physical R-Z cell coordinates instead of the index grid | `--geometry baserun/b2fgmtry` |
 | `--b2time-a PATH` | no | run A's b2time.nc, for the convergence annotation | not used |
 | `--b2time-b PATH` | no | run B's b2time.nc, for the convergence annotation | not used |
+| `--names NAME-A NAME-B` | no | names for runs A and B, printed in the summary's first line instead of their paths | not used |
 ```bash
 # worked example: the A/B deck for the restart pair
 $ .venv/bin/solps-reader state diff baserun/b2fstati run_restart/b2fstate -o deck --geometry baserun/b2fgmtry
@@ -400,7 +402,7 @@ name       unit            min A            max A            min B            ma
 te           eV     1.000000e+02     1.000000e+02     6.263043e-01     1.158264e+03     1.058264e+03   1.058e+01
 ti           eV     1.000000e+02     1.000000e+02     6.554931e-01     1.201550e+03     1.101550e+03   1.102e+01
 ne                  1.000000e+19     1.000000e+19     2.819303e+16     5.962099e+20     5.862099e+20   5.862e+01
-na_0                1.000000e+08     1.000000e+08     1.000000e+04     2.327441e+10     2.317441e+10     2.317e+02
+na_0                1.000000e+08     1.000000e+08     1.000000e+04     2.327441e+10     2.317441e+10   2.317e+02
 na_1                1.000000e+19     1.000000e+19     2.819303e+16     5.962099e+20     5.862099e+20   5.862e+01
 po                  3.100000e+02     3.100000e+02     1.412384e+00     9.128016e+01     3.085876e+02   9.954e-01
 wrote 6 figures + diff_summary.txt -> deck
@@ -431,9 +433,9 @@ quasineutral ne = sum z*na: max residual 0.000e+00 (rel 0.0e+00): PASS
 
 core fields (min / max / mean over all cells):
   na                   92x38x2     1.000000e+04    5.962099e+20    1.170597e+19
-  ne                     92x38     2.430964e+16     5.962099e+20    2.341195e+19
-  te                     92x38     5.650206e-20     2.227234e-16     2.350922e-17
-  ti                     92x38     7.395277e-20     2.361578e-16     2.884916e-17
+  ne                     92x38     2.430964e+16    5.962099e+20    2.341195e+19
+  te                     92x38     5.650206e-20    2.227234e-16    2.350922e-17
+  ti                     92x38     7.395277e-20    2.361578e-16    2.884916e-17
 ...
   anomalous transport (11): sig0 hce0 alf0 hci0 hcib dpa0 dna0 vsa0 vla0
                             csig_an calf_an
@@ -533,15 +535,17 @@ with read_b2fplasma(".../run_restart/b2fplasma") as pl:   # lazy: headers only
 
 ### 7. The MCP server
 
+The face rides the `[mcp]` extra: `.venv/bin/pip install 'tools/solps-reader[mcp]'` from the clone root, or `pip install './solps-reader[mcp]'` from inside `tools/`. Without it the command refuses with that same line; everything else in this manual works on the base install.
+
 `solps-mcp` (or `python -m solps_reader.mcp`) starts a read-only MCP server with fourteen tools for AI-driven run analysis:
 
 - **Run tools**: inventory a run directory; fort.44 field inventory and per-field detail; fort.46 summary and per-field detail; solver convergence classification from b2time.nc; plasma-state digest with quasineutrality check and optional grid cross-check; the full plasma solution (b2fplasma/b2fplasmf) as a summary plus per-record drill-down.
 - **Changelog**: search the dated doc/LOG changelog and release-note titles.
-- **Catalog tools**: run-catalog summaries, per-run manifests, and the switch joins (a run's effective switch table; which runs set a switch), reading the shipped catalog artifacts.
+- **Catalog tools**: run-catalog summaries, per-run manifests, and the switch joins (a run's effective switch table; which runs set a switch), reading your built catalog.
 
 Ten of the fourteen read run files live at any path; the four catalog tools serve the catalog's built record instead. Part two tells that story.
 
-Per-call semantics: every tool takes its run directory, file, or catalog root as an **explicit argument**; the server never assumes a location. A call without its path answers a loud named error with an example call, so a wrong invocation is always self-explaining.
+Per-call semantics: every tool takes its run directory or file as an **explicit argument**; the server never assumes a location. A call without its path answers a loud named error with an example call, so a wrong invocation is always self-explaining. The four catalog tools are the one exception: with no argument they read your built catalog (the catalog home every catalog verb resolves); none built yet answers with the build remedy and the gallery.
 
 The server command underneath:
 
@@ -549,7 +553,7 @@ The server command underneath:
 .venv/bin/solps-mcp
 ```
 
-The standard wiring needs no environment: the checkout gate at the server's start resolves the root `setup` recorded, from any directory.
+The standard wiring needs no environment: the checkout check at the server's start resolves the root `setup` recorded, from any directory.
 
 One-line registration, user scope, stdio:
 
@@ -589,13 +593,13 @@ The run catalog is the second tool: a record built from runs, not a parser. This
 
 ### 8. Browse the catalog
 
-**The catalog shows the public example runs as pages, and your own runs build the same pages, as many folders as you work with.** It is an independent, machine-verifiable record over the public SOLPS-ITER example runs (the Zenodo releases): for each cataloged run it records **which exact code commit produced it**, **whether it actually converged**, **what its wall and target power loads are**, and **which solver switches its effective input deck sets**. Cataloging your own folders is one command per folder; the next section shows the commands.
+**The catalog shows your runs as pages, as many folders as you work with; the public example runs join the same way when you fetch them.** It is an independent, machine-verifiable record over whatever runs you catalog: for each cataloged run it records **which exact code commit produced it**, **whether it actually converged**, **what its wall and target power loads are**, and **which solver switches its effective input deck sets**. Cataloging your own folders is one command per folder; the next section shows the commands.
 
-Open `catalog/out/site/index.html` in any browser (a `file://` URL works). The homepage is an inventory dashboard, and displays what each section in the folder tree menu contains.
+Open your built site with `catalog open` (or any browser on a `file://` URL of your built `out/site/index.html`; the zero-setup gallery builds one first). The homepage is an inventory dashboard, and displays what each section in the folder tree menu contains.
 
 ![The catalog landing: the Runs inventory, the stat row, the group tree](assets/catalog-landing.png)
 
-Why trust the numbers: every value on every page renders from a JSON manifest that is itself derived from the run files by a fixed pipeline; the manifests carry an MD5 inventory of every key input file; and the rebuild gate (below) proves the whole site rebuilds **byte-identically** from the same inputs. Nothing on a page is hand-copied or re-derived. Every file a run folder can carry is accounted for on a page or ruled out with a reason: `catalog/COVERAGE.md` is that map, pinned to the corpus by the test suite (the recipe and the rebuild gate sit under "The catalog in depth"). A folder that grows an unknown kind fails the suite until the map rules on it. Nothing can look like a miss by omission.
+Why trust the numbers: every value on every page renders from a JSON manifest that is itself derived from the run files by a fixed pipeline; the manifests carry an MD5 inventory of every key input file; and the catalog check (below) proves the whole site rebuilds **exactly** from the same inputs: every file by its bytes, each picture by its pixels. Nothing on a page is hand-copied or re-derived. Every file a run folder can carry is accounted for on a page or excluded with a reason: `catalog/COVERAGE.md` is that map, pinned to the corpus by the test suite (the recipe and the catalog check sit under "The catalog in depth"). A folder that grows an unknown kind fails the suite until the map rules on it. Nothing can look like a miss by omission.
 
 **The site holds three sections, Runs · Comparisons · Switches:**
 
@@ -740,11 +744,11 @@ solps-reader catalog build [options]
 | Argument | Required | Meaning | In the example |
 |----------|----------|---------|----------------|
 | `catalog` | yes | the family: the run catalog | `catalog` |
-| `build` | yes | the command: rebuilds everything: pair decks, manifests, switch sets, site, then prints the seat | `build` |
+| `build` | yes | the command: rebuilds everything: pair decks, manifests, switch sets, site, then prints where it wrote | `build` |
 | `--home PATH` | no | where this catalog lives: sources file, analysis cache, and built sites under one root (default: the per-user share; $SOLPS_READER_HOME moves it wholesale) | not used |
 | `--runs PATH` | no | a runs root, repeatable: the one-shot group set for THIS build, in display order (default: the remembered sources file, 'catalog add') | not used |
 | `--no-examples` | no | omit the example-runs group | not used |
-| `--in-tree` | no | write into the catalog tree's own out/ beside the builders: the maintainer's bump path; user builds seat in the per-user share | not used |
+| `--in-tree` | no | write into the catalog tree's own out/ beside the builders: the maintainer's path. User builds go to the per-user share | not used |
 | `--force` | no | recompute every run's analysis, bypassing the cache (outputs stay byte-identical either way) | not used |
 | `--prune-cache` | no | after a successful build, drop cache entries it did not reference (orphans are kept by default) | not used |
 | `--catalog PATH` | no | the catalog tree holding the builders (default: $SOLPS_READER_CATALOG, ./catalog, the launch directory when it is the catalog tree, or the tree your setup recorded) | not used |
@@ -753,20 +757,33 @@ solps-reader catalog build [options]
 $ .venv/bin/solps-reader catalog build
 skip current/ITER_2275_Donly_20MW: 1 member(s), no pair passes the state-diff precondition
 skip archive-runs/ITER_2275_Donly_20MW: 1 member(s), no pair passes the state-diff precondition
+...
 archive-runs/ITER_2275_Donly_20MW/run_restart vs current/ITER_2275_Donly_20MW/run_restart: generating
 ...
 11 run manifests + 7 deck manifests -> /tmp/catalog-capture/.local/share/solps_reader/catalog/out
   recorded comparisons: 2 deck(s), 0 named skip(s)
   analysis cache: 11 reused, 0 computed (/tmp/catalog-capture/.local/share/solps_reader/catalog/cache)
   3 family diff decks 
-  wall gate (the wall gate): 5 no-wall-data, 4 pass, 1 unreadable, 1 unsupported
+  wall gate: 5 no-wall-data, 4 pass, 1 unreadable, 1 unsupported
 ...
-switchsets -> /tmp/catalog-capture/.local/share/solps_reader/catalog/out/switchsets.json: 11 runs, 769 switch entries (309 same / 353 differs / 103 no-default / 4 unknown_to_inventory), 167 distinct indexed switches
+switchsets -> /tmp/catalog-capture/.local/share/solps_reader/catalog/out/switchsets.json: 11 runs, 767 switch entries (309 same / 364 differs / 92 no-default / 2 unknown_to_inventory), 2 commented out, 167 distinct indexed switches
 catalog site /tmp/catalog-capture/.local/share/solps_reader/catalog/out/site: index + 3 group pages + 7 family pages + 11 run pages (4 with wall figures + 7 with wall notes, 11 with sparkline strips, 3 comparison pages + 2 recorded-pair pages) + switch index (167 switches)
 catalog site: /tmp/catalog-capture/.local/share/solps_reader/catalog/out/site/index.html
-seated in the per-user share (/tmp/catalog-capture/.local/share/solps_reader/catalog/out)
-open it in a browser or 'solps-reader catalog open'; the recipe and the maintainer contract live in the package README, 'The catalog in depth'
+written to the per-user share (/tmp/catalog-capture/.local/share/solps_reader/catalog/out)
+open it in a browser or 'solps-reader catalog open'; the recipe and the maintainer contract live in the manual, 'The catalog in depth'
 ```
+When the `modules/B2.5` of your checkout is not the one the expected manifest records, the build says so before it builds the switch sets: how far ahead or behind it stands, which files changed among the ones the reader reads, and what the reader reads in each. The lines below come from a clone whose B2.5 stands two commits behind its list.
+
+```bash
+# worked example: the notice of the reading check, in a clone whose B2.5 stands behind its list
+$ .venv/bin/solps-reader catalog build
+...
+note: modules/B2.5 of this clone stands 2 commits behind the one this reader was verified with (expected-manifest.json names 86a92498, this clone f22b3837)
+  files that changed: 2 files: b2input.xml, 1 Fortran file
+  what the reader reads: 900 switches there, 890 here (658 and 624 with a documented default); 1,908 read sites there, 1,908 here
+...
+```
+
 ---
 ```bash
 solps-reader catalog open
@@ -775,8 +792,8 @@ solps-reader catalog open
 | Argument | Required | Meaning | In the example |
 |----------|----------|---------|----------------|
 | `catalog` | yes | the family: the run catalog | `catalog` |
-| `open` | yes | the command: opens your built catalog site in a browser (your built site first, else the shipped example site, named) | `open` |
-| `--home PATH` | no | where this catalog lives (opens the redirected seat; same redirect as every catalog verb) | not used |
+| `open` | yes | the command: opens your built catalog site in a browser (says how to build one when none is built) | `open` |
+| `--home PATH` | no | where this catalog lives (opens the redirected catalog; same redirect as every catalog verb) | not used |
 ```bash
 # worked example: open the built site
 $ .venv/bin/solps-reader catalog open
@@ -785,24 +802,25 @@ opened your built catalog site: /tmp/catalog-capture/.local/share/solps_reader/c
 
 Display order is yours and never auto-sorts: a new group sits last (the add output says so) and `catalog move <group> <position>` repositions it: a 1-based number exactly as `catalog list` numbers them, or `first` / `last` / `up` / `down`. `add --before <group>` inserts a new group elsewhere. A one-shot build without touching the remembered list: `catalog build --runs /path/a --runs /path/b` (repeatable; `--no-examples` omits the examples group).
 
-A group folder adopts the family layout the example runs use: a runs root whose subdirectories are run families (a family may carry a `baserun` input deck; every run directory carries its solver outputs). A family folder may also carry its own solver output beside the runs it holds: it is cataloged both ways, and its family page carries both — the members table as always, and the folder's own run dossier as a closing section. `b2time.nc` is optional output: a run without it catalogs in full, the build prints one warning naming the run, and the page's convergence section states the absence. A folder that cannot be read (permissions on a shared archive) names itself and is skipped; the other runs continue. The build prints one line per case as it goes, so a long build always shows where it is.
+A group folder adopts the family layout the example runs use: a runs root whose subdirectories are run families (a family may carry a `baserun` input deck; every run directory carries its solver outputs). A family folder may also carry its own solver output beside the runs it holds: it is cataloged both ways, and its family page carries both (the members table as always, and the folder's own run dossier as a closing section). `b2time.nc` is optional output: a run without it catalogs in full, the build prints one warning naming the run, and the page's convergence section states the absence. A folder that cannot be read (permissions on a shared archive) names itself and is skipped; the other runs continue. The build prints one line per case as it goes, so a long build always shows where it is.
 
-**Seating.** Your builds write the per-user share (`~/.local/share/solps_reader/catalog/out/`) and never touch this checkout's shipped pages; `--in-tree` writes `catalog/out/` beside the builders instead; the maintainer's path, in the package README. The build output names its seat. Home filesystems are often quota-limited: `--home PATH` on any catalog verb, or `SOLPS_READER_HOME` exported once in your shell, moves the whole catalog (sources, cache, built sites, gallery) to a filesystem with room; `catalog open` follows the same root.
+**Where builds are written.** Your builds write the per-user share (`~/.local/share/solps_reader/catalog/out/`) and never write inside this checkout; `--in-tree` writes `catalog/out/` beside the builders instead; the maintainer's way to the catalog check, in the package README. The build output says where it wrote. Home filesystems are often quota-limited: `--home PATH` on `setup` or any catalog verb, or `SOLPS_READER_HOME` exported once in your shell, moves the whole catalog (sources, cache, built sites, gallery, and recorded pointers) to a filesystem with room; `catalog open` follows the same root.
 
 ### 10. The catalog in depth
 
-Browsing needs nothing: the compiled pages ship in this tree. Verifying inputs, rebuilding, or extending needs run data, which is **not** inside this tree. The build works over **groups**: the folders you remembered with `catalog add` (in list order), plus the example runs as a fixed last group. The examples are located by a fixed search order, first match wins:
+Browsing needs a built site: nothing ships compiled. The zero-setup gallery builds one from bundled fixtures; verifying inputs, rebuilding, or extending needs run data, which is **not** inside this tree. The build works over **groups**: the folders you remembered with `catalog add` (in list order), plus the example runs as a fixed last group. The examples are located by a fixed search order, first match wins:
 
-1. the per-user share: `~/.local/share/solps_reader/runs/examples` (where fetched bulk seats; `catalog/fetch_release_tarballs.py` pulls the public Zenodo release tarballs);
-2. a SOLPS-ITER checkout found by the same rules (`$ASKTHEDOCS_REPOS_ROOT`, `$SOLPSTOP`, the launch directory, the root `setup` recorded, `~/SOLPS-ITER`; a checkout is recognized by its shape, whatever its folder is named), whose `runs/examples` holds the cataloged run families (the public Zenodo release tarballs or the runs Makefile provide them).
+1. the redirected home: `<home>/runs/examples` when `--home PATH` is passed or `SOLPS_READER_HOME` is set;
+2. the per-user share: `~/.local/share/solps_reader/runs/examples` (where the fetched files go; the Zenodo release tarballs, or the runs Makefile inside a checkout, provide them);
+3. a SOLPS-ITER checkout found by the same rules (`$SOLPS_REPOS_ROOT`, `$SOLPSTOP`, the launch directory, the root `setup` recorded, `~/SOLPS-ITER`; a checkout is recognized by its shape, whatever its folder is named), whose `runs/examples` holds the cataloged run families (the public Zenodo release tarballs or the runs Makefile provide them).
 
 A folder that is missing or holds no recognizable runs is named and skipped in the build output and on the landing page; never a failed build while another group stands, never a silent hole.
 
-**What the outputs are** (all under `catalog/out/`): `index.json` (the run index: verdicts, machines, grids, code commits; the single source every page renders from), `manifests/` (one JSON manifest per run and per family input deck), `switchsets.json` (each run's effective `b2mn.dat` switch table joined to the documented defaults, plus the inverted switch-to-runs index), `site/` (the static site), `deltarun_pages/` (the committed release-report page data), with the staged figures under `catalog/figures/`.
+**What the outputs are** (all under `catalog/out/`): `index.json` (the run index: verdicts, machines, grids, code commits; the single source every page renders from), `manifests/` (one JSON manifest per run and per family input deck), `switchsets.json` (each run's effective `b2mn.dat` switch table joined to the documented defaults, plus the inverted switch-to-runs index), `site/` (the static site), and the generated figures under `out/figures/` (every figure and deck painted at build time; all under `catalog/out/`, never committed).
 
 **The analysis cache.** The cache is keyed on run content, not paths: unchanged runs, byte-identical copies, and reordered groups all reuse their cached analysis, so an everyday rebuild pays only for what changed (the build prints "N reused, M computed"); a cached build and a forced full recompute produce byte-identical sites; pinned by a test, so the shortcut can never change the product. `--force` recomputes everything; `--prune-cache` drops entries a build did not reference (orphaned entries are kept by default, so re-adding a folder stays cheap).
 
-**The suite and the gate.** Both run with a Python that can `import solps_reader` (the venv above qualifies). The suite also needs pytest itself, which the quick start does not install: `.venv/bin/pip install "tools/solps-reader[test]"` adds it, from the clone root.
+**The suite and the catalog check.** Both run with a Python that can `import solps_reader` (the venv above qualifies). The suite also needs pytest itself, which the quick start does not install: `.venv/bin/pip install "tools/solps-reader[test]"` adds it, from the clone root.
 
 ```bash
 ../../.venv/bin/python -m pytest tests -q
@@ -817,9 +835,12 @@ A folder that is missing or holds no recognizable runs is named and skipped in t
 ```bash
 # worked example: the suite, all green
 $ cd tools/solps-reader && ../../.venv/bin/python -m pytest tests -q
-........................................................................ [ 78%]
-....................                                                     [100%]
-92 passed in 62.84s (0:01:02)
+........................................................................ [ 23%]
+........................................................................ [ 46%]
+........................................................................ [ 70%]
+........................................................................ [ 93%]
+...................                                                      [100%]
+307 passed in 1977.64s (0:32:57)
 ```
 ---
 ```bash
@@ -828,20 +849,44 @@ $ cd tools/solps-reader && ../../.venv/bin/python -m pytest tests -q
 
 | Argument | Required | Meaning | In the example |
 |----------|----------|---------|----------------|
-| `./check_catalog.sh` | yes | the rebuild gate, run from `catalog/`: reruns the whole pipeline and requires the rebuilt outputs to be byte-identical to the shipped pages; finds its own python | `./check_catalog.sh` |
+| `./check_catalog.sh` | yes | the catalog check, run from `catalog/`: builds the examples from nothing twice and requires the built tree to match the committed expected manifest of your matplotlib version both times; finds its own python and its list | `./check_catalog.sh` |
 ```bash
-# worked example: the gate, golden and structural
+# worked example: the catalog check, expected manifest and structural
 $ cd catalog && ./check_catalog.sh
-PASS stage 1: manifests + switchsets + site rebuild byte-identical
-structural OK: 9 manifests, pages aligned, 2275 markers present, 5 deck manifests linked, 2 wall figures + 7 wall notes, 9 sparkline strips, 3 comparison decks, switchsets for 9 runs, switches sections on 9 run pages, switch index 167 rows, three-section landing (runs/comparisons/switches), closed tree, teacher + legend + inventory pinned, release axis dormant, hierarchy: 1 group + 5 family pages + backlinks + delta, two homes: 3 decks indexed + railed under their families + rule pinned + 1 recorded pair(s) incl. the reference pair's own
-PASS: catalog golden + structural
+list: expected-manifest.json (matplotlib 3.11.2)
+PASS stage 1: examples build matches the committed expected-manifest
+PASS stage 1b: double-build identity (manifest stable across rebuilds)
+structural OK: 9 manifests, pages aligned, 2275 markers present, 5 deck manifests linked, 2 wall figures + 7 wall notes, 9 sparkline strips, 3 comparison decks, switchsets for 9 runs, switches sections on 9 run pages, switch index 167 rows, three-section landing (runs/comparisons/switches), closed tree, teacher + legend + inventory pinned, release axis removed, hierarchy: 1 group + 5 family pages + backlinks + delta, two homes: 3 decks indexed + railed under their families + rule pinned + 1 recorded pair(s) incl. the reference pair's own
+PASS: catalog expected-manifest + structural
 ```
 
-The gate reruns the pipeline and requires the rebuilt outputs to be **byte-identical** to the ones shipped here. That proof holds exactly when your `runs/examples` bytes match the manifests' recorded inventory. With different run data the same pipeline faithfully catalogs YOUR inputs; the per-run code-commit stamps will then legitimately describe your copy. The switch inventory that feeds the switch tables ships inside the tree (`catalog/data/askthedocs-switch-inventory.json`, md5-pinned); if the askthedocs knowledge-base package sits as a sibling, its live inventory is preferred (the switch data is identical either way; the provenance line records which origin fed the build).
+When the `modules/B2.5` of your checkout stands at another commit than the one the list records, the check prints one line first and builds at the commit of the list, in temporary folders: nothing in your checkout and nothing in `catalog/out/` is touched, and the three PASS lines follow as always. The line reads: `expected-manifest.json was made from B2.5 a55e6464. This clone stands at bbbb1111: the check builds at a55e6464, in temporary folders`.
 
-**The maintainer contract.** The shipped catalog is a certified snapshot of the upstream example runs. When a new example run is published, or a SOLPS-ITER release changes the documented switches, the catalog is rebuilt and shipped as a package version bump. Until the bump lands, an installed catalog is dated truth (the stamp says what it was built from), never silently current.
+The catalog check builds the certified examples from nothing, twice, and requires the built tree to match the committed expected manifest of your matplotlib version (`catalog/expected-manifest.json`, and `catalog/expected-manifest-matplotlib-3.10.9.json` where the matplotlib is 3.10.9, the newest that accepts Python 3.10: every built file with its size and sha256, each picture by the sha256 of its pixels, because the pixels are the same on every platform with the same matplotlib while the bytes of a PNG file are not) both times. That proof holds exactly when your `runs/examples` bytes match the manifests' recorded inventory and your matplotlib is the one the list names; a matplotlib no committed list names is told so plainly, with the remedy. With different run data the same pipeline faithfully catalogs YOUR inputs; the per-run code-commit stamps will then legitimately describe your copy. The switch inventory that feeds the switch tables is built from your checkout at every catalog build (the B2.5 source scan plus the documented defaults, the same extraction askthedocs uses). The build reuses the stored copy while the switch sources stand still and rebuilds it the moment they move, so the tables always classify against the code you have. It is the inventory folder beside the catalog's remembered sources, and the artifact's provenance names the origin and its md5.
 
-**The case gallery.** No run data yet, or curious what every display case looks like? One command builds a demo site from fixtures bundled in the package: two healthy groups, the same family name in both, two sick folders, one recorded cross-group comparison. It prints where the site landed, and it never touches your own groups, site, or cache.
+**The maintainer contract.** Nothing ships: the catalog is a build product. A new release of the example runs asks for nothing: the example runs are optional for a user, and the committed list stays at the release its record names. Take a newer release only when you want it, and change the release and the list together: rebuild from the new inputs, update the committed expected manifest with `solps-reader catalog recut`, update the structural run and family counts pinned in `catalog/check_catalog.sh`, and ship a package version bump. A B2.5 release that changes only the documented switches requires nothing: every catalog build makes the switch inventory from your checkout, and the catalog check builds at the B2.5 its list records. Until the bump lands, the anchor describes the last proven shape, never silently more.
+
+**When B2.5 moves.** The expected manifest records the B2.5 commit, the example release and the matplotlib it was cut from. Every catalog build makes the switch inventory from the `modules/B2.5` of your checkout, so your switch tables and your switch index page always follow the code you have. When that B2.5 differs from the one the expected manifest records, `solps-reader catalog build` says so before it builds: how far ahead or behind your B2.5 stands, which files changed, and what the reader reads in each. `check_catalog.sh` builds the examples at the B2.5 the expected manifest records, in temporary folders, whatever your checkout holds, so a move of B2.5 does not fail the check while that commit can be had (offline, or after the remote rewrote its history away, the check stops and says which). To move the reference to a newer B2.5, cut the list again: `solps-reader catalog recut` builds the examples from nothing twice with the check's own builders, requires the two lists to be the same bytes, writes the expected manifest of your matplotlib with its record, and prints what changed against the old list (`--dry` shows the verdict and leaves the committed list alone). Then commit the list it names. A picture's pixels depend on the matplotlib version, so one committed list stands per version (`catalog/expected-manifest.json`, and `catalog/expected-manifest-matplotlib-<version>.json` beside it): the check takes the list whose record names the matplotlib it runs with, and says so plainly when none stands for yours; to add one, run the command under that matplotlib and commit the new file beside the first.
+
+| Argument | Required | Meaning | In the example |
+|----------|----------|---------|----------------|
+| `catalog` | yes | the family: the run catalog | `catalog` |
+| `recut` | yes | the command: builds the examples from nothing twice, requires the two lists to be the same bytes, writes the expected manifest of your matplotlib with its record and prints what changed against the old list; the maintainer's act when a change moves what the catalog builds: a change in the catalog or reader tools, a new matplotlib version, or an example-run release you adopt | `recut` |
+| `--home PATH` | no | where this catalog lives (the builders read the remembered sources under it; same redirect as every catalog verb) | not used |
+| `--dry` | no | show the verdict and what would change; the committed list is not written (the two builds stand in the catalog tree's out/) | `--dry` |
+| `--catalog PATH` | no | the catalog tree holding the builders and the committed expected manifests (found the same way as for build) | not used |
+```bash
+# worked example: the re-cut, shown and not written
+$ .venv/bin/solps-reader catalog recut --dry
+recut: the examples are built from nothing twice, with the catalog check's own builders; the two lists must be the same bytes
+build 1 of 2 from nothing: done (164 files)
+build 2 of 2 from nothing: done (164 files)
+the checkout reads: B2.5 86a92498, the example release of Zenodo record 24390776, archives md5 AUG_28903_D+N_drifts db78102a5f4e, ITER_2171_D+He+Be+Ne 9104fb7d03cf, ITER_2275_Donly_20MW cc6ecaabc5f7, ITER_2588_drifts 5d490820470c, MAST_U_SFminus_Donly f0e0a3b04438, matplotlib 3.11.2
+against the committed list expected-manifest.json (matplotlib 3.11.2): the same bytes, nothing to cut
+--dry: the committed list was not written (the two builds stand in the catalog tree's out/)
+```
+
+**The case gallery.** No run data yet, or curious what every display case looks like? One command builds a demo site from fixtures bundled in the package: two healthy groups, the same family name in both, two sick folders, one recorded cross-group comparison. Where the tools find the public example runs (in `--home` or `$SOLPS_READER_HOME/runs/examples`, the per-user share, or a checkout), the gallery catalogs those too as one more group. It prints where the site landed, and it never touches your own groups, site, or cache.
 
 ```bash
 solps-reader catalog gallery [options]
@@ -851,25 +896,25 @@ solps-reader catalog gallery [options]
 |----------|----------|---------|----------------|
 | `catalog` | yes | the family: the run catalog | `catalog` |
 | `gallery` | yes | the command: builds the bundled synthetic fixtures through the real build path (two healthy groups, a family-name collision, two sick folders, one recorded cross-group comparison) and prints where the site landed; never touches your own groups, site, or cache | `gallery` |
-| `--home PATH` | no | where this catalog lives (the gallery seats under the redirected root) | not used |
-| `--catalog PATH` | no | the catalog tree holding the builders (same ladder as build) | not used |
+| `--home PATH` | no | where this catalog lives (the gallery is written under the redirected root) | not used |
+| `--catalog PATH` | no | the catalog tree holding the builders (found the same way as for build) | not used |
 ```bash
 # worked example: the bundled case gallery
 $ .venv/bin/solps-reader catalog gallery
 alpha/FAM_X: FAM_X/run_a  ->  FAM_X/run_b
-state diff: A ../tests/fixtures/gallery/alpha/FAM_X/run_a/b2fstate -> B ../tests/fixtures/gallery/alpha/FAM_X/run_b/b2fstate
+state diff: A alpha/FAM_X/run_a -> B alpha/FAM_X/run_b
 ...
 gallery: building the bundled case fixtures (two healthy groups, a family-name collision, two sick folders, one recorded cross-group comparison)
 catalog site: /tmp/catalog-capture/.local/share/solps_reader/catalog/gallery/out/site/index.html
-seated in /tmp/catalog-capture/.local/share/solps_reader/catalog/gallery/out
-open it in a browser or 'solps-reader catalog open'; the recipe and the maintainer contract live in the package README, 'The catalog in depth'
+written to /tmp/catalog-capture/.local/share/solps_reader/catalog/gallery/out
+open it in a browser; the recipe and the maintainer contract live in the manual, 'The catalog in depth'
 gallery site: /tmp/catalog-capture/.local/share/solps_reader/catalog/gallery/out/site/index.html
 open it in a browser: every display case on one page
 ```
 
 ## 11. Documentation
 
-`catalog/COVERAGE.md` maps every file a run folder can carry to its fate (consumed, derived, displayed, or omitted with a reason), pinned to the public corpus by the test suite. The vendored NetCDF-3 reader (`pupynere`, EUPL-licensed, attribution carried in its source) lives in `src/solps_reader/_vendor/` with nine numpy-2 / Python-3 compatibility patches applied.
+`catalog/COVERAGE.md` maps every file a run folder can carry to its fate (consumed, derived, displayed, or omitted with a reason), pinned to the public corpus by the test suite. The NetCDF-3 `b2*.nc` family reads through scipy's `netcdf_file`.
 
 ## 12. License
 

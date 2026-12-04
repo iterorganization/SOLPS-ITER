@@ -15,8 +15,7 @@ machine-specific knowledge:
    where ``setup`` writes it (install once, use from anywhere);
    ``--home`` or ``$ASKTHEDOCS_HOME`` moves that whole directory
    (the database, the manifest, and every companion file together)
-   to a filesystem with room, the mirror of solps-reader's
-   ``$SOLPS_READER_HOME``.
+   to a filesystem with room.
 
 A path handed in EXPLICITLY by the caller bypasses the ladder and the
 validation: the caller owns what it points at (the same per-call
@@ -39,6 +38,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import sys
+from askthedocs import floor
 from askthedocs._sqlite import sqlite3
 from pathlib import Path
 
@@ -47,10 +49,11 @@ DB_ENV = "ASKTHEDOCS_DB"
 
 # Environment variable moving the index home wholesale (ladder step
 # 3's directory): the database, the manifest, and every companion
-# file travel together (the mirror of $SOLPS_READER_HOME).
+# file travel together.
 HOME_ENV = "ASKTHEDOCS_HOME"
 
-# File names of the shipped data artifact (db + manifest travel together).
+# File names of the index the build makes (nothing ships pre-built;
+# db + manifest travel together).
 DB_NAME = "askthedocs.db"
 SUMMARY_NAME = "build_summary.json"
 
@@ -107,7 +110,7 @@ def index_home() -> Path:
 # line, the absolute path of the real home.  Setup writes it after a
 # successful build into a moved home and clears it when a build lands
 # back in the default; every face reads it through index_home() when
-# the variable is absent (the service included — a process started
+# the variable is absent (the service included: a process started
 # from a bare shell still finds the index).
 HOME_POINTER_NAME = "index-home.txt"
 
@@ -124,15 +127,33 @@ def _recorded_home() -> Path | None:
     if not first:
         return None
     home = Path(first).expanduser()
-    return home if home.is_dir() else None
+    state = floor.probe_readable(home, want="dir")
+    if state is None:
+        raise floor.UnreadablePathError(
+            floor.unreadable_path_message(home, "recorded index home")
+        )
+    return home if state else None
 
 
 def record_home(home: Path) -> None:
     """Write the moved-home record into the default location (setup,
-    after a successful build into a redirected home)."""
+    after a successful build into a redirected home). If the default
+    location is read-only or at quota, print a plain note and continue."""
+    home = Path(home).expanduser().resolve()
     share = user_share()
-    share.mkdir(parents=True, exist_ok=True)
-    (share / HOME_POINTER_NAME).write_text(f"{home}\n", encoding="utf-8")
+    tmp = share / f"{HOME_POINTER_NAME}.{socket.gethostname()}.{os.getpid()}.tmp"
+    try:
+        floor.ensure_private_dir(share)
+        tmp.write_text(f"{home}\n", encoding="utf-8")
+        os.replace(tmp, share / HOME_POINTER_NAME)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        print(f"note: could not record index home in {share}: "
+              f"{exc.strerror or exc}; export {HOME_ENV}={home} "
+              "to use this index from other shells", file=sys.stderr)
 
 
 def clear_recorded_home() -> None:
@@ -142,12 +163,15 @@ def clear_recorded_home() -> None:
         (user_share() / HOME_POINTER_NAME).unlink()
     except FileNotFoundError:
         pass
+    except OSError as exc:
+        print(f"note: could not clear recorded index home in "
+              f"{user_share()}: {exc.strerror or exc}", file=sys.stderr)
 
 
 def index_home_redirected() -> bool:
     """True when the index home is not the per-user default (the
     notices and the orphan note key off this)."""
-    return index_home() != user_share()
+    return index_home().resolve() != user_share().resolve()
 
 
 def candidate_paths() -> list[tuple[Path, str]]:
@@ -176,10 +200,15 @@ def validate_store(path: Path) -> str:
     or a manifest whose schema id is not what this package reads
     (stale or foreign artifact) — every message names the fix.
     """
-    if not path.is_file():
+    p_state = floor.probe_readable(path, want="file")
+    if p_state is None:
+        raise floor.UnreadablePathError(
+            floor.unreadable_path_message(path, "chunk store"))
+    if not p_state:
         raise FileNotFoundError(f"chunk store not found: {path}")
+    from askthedocs import store
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = store.open_readonly(path)
         try:
             tables = {
                 row[0] for row in conn.execute(
@@ -198,22 +227,27 @@ def validate_store(path: Path) -> str:
         raise StoreValidationError(
             f"this Python's SQLite lacks the FTS5 module ({exc}); the "
             "store needs an SQLite with FTS5. Without any administrator: "
-            "on Linux x86_64 the wheel pysqlite3-binary installs "
-            "automatically with askthedocs (a complete SQLite). Elsewhere "
+            "on Linux x86_64, on Python 3.14 and older, the wheel "
+            "pysqlite3-binary installs automatically with askthedocs (a "
+            "complete SQLite). Elsewhere, and on Python 3.15 and newer, "
             "use a Python built with FTS5 (standard python.org installers "
             f"have it). Validation stopped at {path}") from None
     except sqlite3.DatabaseError as exc:
         raise StoreValidationError(
             f"not an askthedocs chunk store: {path} ({exc})") from None
     manifest_path = path.parent / SUMMARY_NAME
-    if not manifest_path.is_file():
+    m_state = floor.probe_readable(manifest_path, want="file")
+    if m_state is None:
+        raise floor.UnreadablePathError(
+            floor.unreadable_path_message(manifest_path, "build manifest"))
+    if not m_state:
         raise StoreValidationError(
             f"incomplete index artifact: {SUMMARY_NAME} is missing "
             f"beside {path.name}; rebuild the index with "
             "`askthedocs setup --force`")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise StoreValidationError(
             f"unreadable build manifest {manifest_path}: {exc}; "
             "rebuild the index with `askthedocs setup --force`") from None
@@ -244,46 +278,55 @@ def resolve_db(explicit: Path | str | None = None) -> Path:
     env = os.environ.get(DB_ENV)
     if env:
         return Path(env)
-    existing = [(path, where)
-                for path, where in candidate_paths() if path.is_file()]
-    if not existing:
-        home = index_home()
-        lines = [
-            "no askthedocs index on this machine yet: it is built "
-            "locally from the repositories, once, at setup time. "
-            "Accepted placements, in resolution order:",
-            "",
-            f"  1. ${DB_ENV} environment variable: export "
-            f"{DB_ENV}=/full/path/to/{DB_NAME}",
-            f"  2. ./askthedocs-db/{DB_NAME} beside the directory you "
-            "launch from",
-        ]
-        if index_home_redirected():
-            lines.append(
-                f"  3. {home / DB_NAME} (the index home, moved by "
-                f"--home / ${HOME_ENV})")
-            share_db = user_share() / DB_NAME
-            if share_db.is_file():
-                lines += [
-                    "",
-                    f"note: an index exists at {share_db} and is not "
-                    f"read: the index home points at {home}. Drop the "
-                    f"redirect (unset {HOME_ENV}, no --home) to read "
-                    "that index, or move the index directory into "
-                    "the home.",
-                ]
-            fix = ("fix: run `askthedocs setup` (it builds into the "
-                   f"index home {home} while the redirect is active; "
-                   "it needs a SOLPS-ITER checkout with initialized "
-                   "submodules)")
-        else:
-            lines.append(
-                f"  3. ~/.local/share/askthedocs/{DB_NAME} (where "
-                "setup writes it: install once, use from anywhere)")
-            fix = ("fix: run `askthedocs setup` (it needs a SOLPS-ITER "
-                   "checkout with initialized submodules)")
-        lines += ["", fix]
-        raise FileNotFoundError("\n".join(lines))
-    path, _where = existing[0]
-    validate_store(path)  # a broken first candidate is reported, not skipped
-    return path
+    # Step 2: launch-directory candidate (ladder rung; a locked folder here
+    # is skipped cleanly so the index home is still checked).
+    launch_cand = Path.cwd() / "askthedocs-db" / DB_NAME
+    if floor.probe_readable(launch_cand, want="file") is True:
+        validate_store(launch_cand)
+        return launch_cand
+    # Step 3: index home (--home / $ASKTHEDOCS_HOME / recorded / default).
+    home = index_home()
+    home_db = home / DB_NAME
+    home_state = floor.probe_readable(home_db, want="file")
+    if home_state is None:
+        raise floor.UnreadablePathError(
+            floor.unreadable_path_message(home_db, "index home"))
+    if home_state:
+        validate_store(home_db)
+        return home_db
+    lines = [
+        "no askthedocs index on this machine yet: it is built "
+        "locally from the repositories, once, at setup time. "
+        "Accepted placements, in resolution order:",
+        "",
+        f"  1. ${DB_ENV} environment variable: export "
+        f"{DB_ENV}=/full/path/to/{DB_NAME}",
+        f"  2. ./askthedocs-db/{DB_NAME} beside the directory you "
+        "launch from",
+    ]
+    if index_home_redirected():
+        lines.append(
+            f"  3. {home / DB_NAME} (the index home, moved by "
+            f"--home / ${HOME_ENV})")
+        share_db = user_share() / DB_NAME
+        if floor.probe_readable(share_db, want="file") is True:
+            lines += [
+                "",
+                f"note: an index exists at {share_db} and is not "
+                f"read: the index home points at {home}. Drop the "
+                f"redirect (unset {HOME_ENV}, no --home) to read "
+                "that index, or move the index directory into "
+                "the home.",
+            ]
+        fix = ("fix: run `askthedocs setup` (it builds into the "
+               f"index home {home} while the redirect is active; "
+               "it needs a SOLPS-ITER checkout with initialized "
+               "submodules)")
+    else:
+        lines.append(
+            f"  3. ~/.local/share/askthedocs/{DB_NAME} (where "
+            "setup writes it: install once, use from anywhere)")
+        fix = ("fix: run `askthedocs setup` (it needs a SOLPS-ITER "
+               "checkout with initialized submodules)")
+    lines += ["", fix]
+    raise FileNotFoundError("\n".join(lines))

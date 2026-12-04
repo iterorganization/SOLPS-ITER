@@ -132,13 +132,14 @@ def test_zero_hit_recovery_card(tmp_path):
     ])
     r = api.search("pedestal", db_path=db)
     assert r.total > 0                       # sanity: the corpus answers
-    zero = api.search("pedestals", db_path=db)
-    if zero.total == 0:                      # the boundary state
-        assert zero.completions              # grounded words offered
-        words = {w for w, _n, _a in zero.completions}
-        assert words & {"pedestal", "pedestals"}
-    typed = api.typeahead("pedestals", db_path=db)
-    assert hasattr(typed, "completions")     # typing carries the card
+    zero = api.search("pedest", db_path=db)
+    assert zero.total == 0                   # truly zero hits
+    assert zero.completions                  # grounded words offered
+    words = {w for w, _n, _a in zero.completions}
+    assert words & {"pedestal", "pedestals"}
+    assert zero.did_you_mean in {"pedestal", "pedestals"}
+    typed = api.typeahead("pedest", db_path=db)
+    assert typed.completions                 # typing carries the card
 
 
 # ------------------------------------------------------- plural widening
@@ -163,11 +164,15 @@ def test_plural_pair_widens_both_ways(tmp_path):
 def test_normalization_folds_joins_and_keeps_ids():
     chunks = [store.Chunk(chunk_id="a" * 40, source="s", cluster="docs",
                           section="S", page=None,
-                          text="the ﬁeld hyphen­ ated value"),
+                          text="the ﬁeld hyphen-\nated value"),
               store.Chunk(chunk_id="b" * 40, source="s", cluster="docs",
-                          section="S", page=None, text="field")]
+                          section="S", page=None,
+                          text="field hyphenated")]
     out, stats = normalize.normalize_chunks(chunks)
     assert "field" in out[0].text           # ligature folded
+    assert "hyphenated" in out[0].text      # line-end hyphen joined
+    assert stats.ligature_chunks >= 1
+    assert stats.hyphen_joins >= 1
     assert out[0].chunk_id == "a" * 40      # ids never move
     again, _ = normalize.normalize_chunks(out)
     assert [c.text for c in again] == [c.text for c in out]  # deterministic

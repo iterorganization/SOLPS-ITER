@@ -21,7 +21,7 @@ def test_pending_entries_category_tree():
         {"B2.5": 808, "Carre": 116, "DivGeo": 55, "Eirene": 876,
          "Sonnet-light": 2, "Triang": 121, "Uinp": 52, "fxdr": 5,
          "solps4-5": 84, "scripts": 2},
-        892)
+        120)
     # strict drain order: documents (GUI, SOLPS-ITER with module and
     # scripts documents indented, Tutorials), switch inventory,
     # sources in walk order with scripts last, excepted at the end
@@ -42,7 +42,7 @@ def test_pending_entries_category_tree():
          'scripts documents'),
         ('SOLPS-Tutorials documents       32 files',
          'SOLPS-Tutorials documents'),
-        ('B2.5 switch index              892 entries',
+        ('B2.5 switch index              120 entries',
          'B2.5 switch index'),
         ('B2.5 fortran source            808 files',
          'B2.5 fortran source'),
@@ -90,7 +90,7 @@ def test_table_rows_carry_their_state():
     bar.begin_stage("SOLPS-GUI documents", verb="scan", unit="files",
                     total=78, counts_files=True)
     bar.tick(20)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     frame = _last_frame(out.getvalue())
     assert "indexing  SOLPS-GUI documents       78 files" in frame
     assert "queued    SOLPS-Tutorials documents      32 files" in frame
@@ -154,10 +154,10 @@ def test_fortran_scan_opens_one_stage_per_category(indexable_checkout):
 def test_setup_build_end_to_end(indexable_checkout, tmp_path: Path,
                                  capsys, monkeypatch):
     root = indexable_checkout
-    # the icon lands under a FAKE home (setup installs it by
-    # default) with a fake console path baked in; the build itself
-    # goes into that home's DEFAULT location (this is the
-    # non-redirected completion block's pin)
+    # the icon lands under a FAKE home (the --icon opt-in run) with
+    # a fake console path baked in; the build itself goes into that
+    # home's DEFAULT location (this is the non-redirected completion
+    # block's pin)
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     share = fake_home / ".local" / "share" / "askthedocs"
@@ -165,7 +165,7 @@ def test_setup_build_end_to_end(indexable_checkout, tmp_path: Path,
     from askthedocs import shortcut
     monkeypatch.setattr(shortcut, "_cli_path",
                         lambda: tmp_path / "bin" / "askthedocs")
-    code = run_setup(root / "SOLPS-ITER", share=share)
+    code = run_setup(root / "SOLPS-ITER", share=share, install_icon=True)
     out = capsys.readouterr().out
     assert code == 0
     # the pending list opened the run, category-grouped
@@ -174,9 +174,9 @@ def test_setup_build_end_to_end(indexable_checkout, tmp_path: Path,
     assert "excepted (non-public)" in out
     # one pass, one verb: no read settles exist; the single visit's
     # indexing stages drain the pending lines; the in-order assembly
-    # of the already-extracted text is silent (its 0s stage line read
-    # as a second processing pass - dropped 2026-11-03), and the
-    # store write itself carries the heartbeat instead
+    # of the already-extracted text is silent (its 0s stage line reads
+    # as a second processing pass), and the store write itself carries
+    # the heartbeat instead
     assert "read " not in out
     assert "assemble" not in out
     assert "note: some course and plot documents" in out
@@ -195,8 +195,8 @@ def test_setup_build_end_to_end(indexable_checkout, tmp_path: Path,
     assert "2 switch entries" in out      # the plural that bit twice
     assert "entrys" not in out
     assert "index can be found here: " in out
-    # the icon installed by default, announced with its
-    # remove command; and the three doors close the block
+    # the opted-in icon installed, announced in door 1;
+    # and the three doors close the block
     if sys.platform == "darwin":
         assert (fake_home / "Applications" / "Askthedocs.app"
                 / "Contents" / "MacOS" / "askthedocs-open").is_file()
@@ -217,7 +217,7 @@ def test_setup_build_end_to_end(indexable_checkout, tmp_path: Path,
     assert "1. the web version" in out
     assert "2. a search from the terminal" in out
     assert "3. ask an AI assistant" in out
-    assert "README's MCP section" in out
+    assert '("Ask an assistant" in the manual is the wiring recipe)' in out
     assert 'search "drifts"' in out
     # the store answers
     from askthedocs import api
@@ -228,17 +228,21 @@ def test_setup_build_end_to_end(indexable_checkout, tmp_path: Path,
     assert switch.total == 1
 
 
-def test_setup_no_icon_refusal(indexable_checkout, tmp_path: Path,
-                                capsys, monkeypatch):
-    # --no-icon is the opt-out; nothing lands, nothing prints
+def test_setup_default_touches_no_desktop(indexable_checkout,
+                                          tmp_path: Path,
+                                          capsys, monkeypatch):
+    # no --icon, no icon kwarg: the DEFAULT build writes the index
+    # and nothing else into the user's environment; nothing lands,
+    # nothing about icons prints
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: fake_home)
     code = run_setup(indexable_checkout / "SOLPS-ITER",
-                     share=tmp_path / "share", install_icon=False)
+                     share=tmp_path / "share")
     out = capsys.readouterr().out
     assert code == 0
     assert "icon: " not in out
+    assert "Icon startup" not in out
     assert not (fake_home / "Applications").exists()
 
 

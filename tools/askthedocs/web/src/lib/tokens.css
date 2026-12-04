@@ -12,7 +12,7 @@
  *
  * Everything below the brand block is DERIVED: theme-scoped surface,
  * text and mark roles that keep every text-bearing pair at WCAG AA —
- * verified by computation in tests/test_design_us001.py, not by eye.
+ * verified by computation, not by eye.
  * Amber (#fdbb30) is used SHARPLY: accents and badge fills with ink
  * text, never as low-contrast text on light surfaces.
  * ------------------------------------------------------------------ */
@@ -60,7 +60,7 @@
 	/* the keyboard selection's structural line): brand ink in
 	   light; in dark the theme's WRITING color stands in — brand ink is
 	   invisible on the lifted card (2.05:1) and on canvas (~1.1:1).
-	   Both floors pinned in tests/test_design_us001.py NON_TEXT */
+	   Both replacements clear the non-text floor. */
 	--sel-line: var(--ink);
 	--focus-ring: var(--iter-blue);  /* visible on paper: 4.6:1 */
 	--mark-bg: #fce9b8;              /* amber wash, ink-grade text */
@@ -76,13 +76,12 @@
 	--stale: #9a6b00;
 	--grid: rgba(44, 110, 203, 0.05);
 
-	/*  the CLUSTER palette (curated twelve, owner-directed:
-	   pills + badges).  Deep fills carrying WHITE text — the pair
-	   AND the 3:1 rest-state dot floor vs --surface are COMPUTED in
-	   tests/test_clusterpalette_us030.py, never eyeballed.  Amber's
-	   hue zone is deliberately empty: amber stays with matches and
-	   the all pill, sharpened). Unknown clusters fall back
-	   to the pre-030 look in the page CSS (--cc unset). */
+	/*  the CLUSTER palette (curated twelve:
+	  pills + badges).  Deep fills carrying WHITE text: the pair
+	  AND the 3:1 rest-state dot floor vs --surface are COMPUTED,
+	  never eyeballed.  Amber's hue zone is deliberately empty: amber
+	  stays with matches and the all pill.  Unknown clusters fall back
+	  to the page's own colors in the page CSS (--cc unset). */
 	--cluster-docs: #2c6ecb;           --cluster-docs-on: #ffffff;
 	--cluster-solps_docs: #0e7f9c;     --cluster-solps_docs-on: #ffffff;
 	--cluster-eirene_manual: #b04a21;  --cluster-eirene_manual-on: #ffffff;
@@ -105,9 +104,9 @@
 	:root:not([data-theme='light']) {
 		/* derived — DARK theme: navy canvas, lifted surfaces
 		 * elevation re-step; every ratio below COMPUTED, see
-		 * tests/test_design_us001.py NON_TEXT — never eyeballed):
-		 *   surface  #3f4a6e  2.19:1 vs bg  (was --ink, 1.07:1 — the
-		 * audit's "fog"; ~2x lift per )
+		 * never eyeballed):
+		 *   surface  #3f4a6e  2.19:1 vs bg  (was --ink, 1.07:1, a
+		 * fog; ~2x lift)
 		 *   surface-2 #182042 unchanged — now the INSET step below the
 		 *                     lifted card (1.72:1 surface-vs-band)
 		 *   line     #535e88  3.01:1 vs bg, 1.38:1 on surface
@@ -137,8 +136,7 @@
 
 		/* dark: the SAME twelve hues, lifted to pastel fills
 		   carrying INK text (the paper-CTA pattern) — pairs
-		   and dot floors computed for THIS surface (#3f4a6e), see
-		   tests/test_clusterpalette_us030.py */
+		   and dot floors computed for THIS surface (#3f4a6e). */
 		--cluster-docs: #9db9ec;           --cluster-docs-on: #0f1632;
 		--cluster-solps_docs: #7ec8dd;     --cluster-solps_docs-on: #0f1632;
 		--cluster-eirene_manual: #eba98a;  --cluster-eirene_manual-on: #0f1632;
@@ -157,8 +155,7 @@
 
 /*  FORCED dark: the toggle's explicit choice on a light
    system.  CSS cannot share a declaration block with the media query
-   above, so this duplicates it EXACTLY — the duplication is pinned
-   equal by tests/test_themetoggle_us031.py; drift between the two
+   above, so this duplicates it EXACTLY; drift between the two
    blocks is a bug, fix it here. */
 :root[data-theme='dark'] {
 	--bg: #0a0f22;

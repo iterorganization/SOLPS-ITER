@@ -1,11 +1,8 @@
 <script>
 	// search page — : ALL data access lives in
 	// $lib/data.js (the boundary criterion).  This component renders;
-	// it never fetches. Which backend serves the rows — the 
-	// fragmented index (static mode) or the FastAPI service
-	// (api mode) — is a BUILD-time flag (ASKTHEDOCS_MODE) read inside
-	// the data module, so flipping deployment never rewrites this
-	// page.
+	// it never fetches. The data module talks to the askthedocs
+	// service, so this page holds no address of the service.
 	//
 	// the query FLOW (debounce, supersede + abort, skeleton
 	// state) lives in $lib/instant.js — a framework-free controller
@@ -13,10 +10,9 @@
 	// renders onState snapshots and routes keys; it still owns no
 	// fetches.
 	//
-	// api mode lays out as a workbench — the results list
+	// the page lays out as a workbench: the results list
 	// (master) beside the citation pane (detail) once a search is under
-	// way.  Static mode keeps its frozen single-column page: no pane
-	// ever renders there, clicks navigate to the citation pages.
+	// way.
 	//
 	// every query term is marked inside the pane's chunk
 	// text (text-node walking in $lib/highlight.js — never innerHTML of
@@ -26,17 +22,14 @@
 	// app, every committed view becomes a history entry, and popstate
 	// restores a view INCLUDING auto-running its query.  The pure
 	// parse/serialize half lives in $lib/urlstate.js; this component
-	// owns only the window/history wiring.  API mode only — the static
-	// face is frozen at v1-static and never reads or writes these
-	// parameters.
+	// owns only the window/history wiring.
 	//
 	// ⌘K opens the command palette — run a query, filter to
 	// a cluster, paste a chunk id, re-run a recent.  The command model
 	// (chunk-id detection, recents behind an injected store, command
 	// building, the selection ring) is framework-free in
 	// $lib/palette.js; this component owns the dialog, the ARIA
-	// combobox/listbox wiring, the focus trap, and the actions.  API
-	// mode only — the static face never hears ⌘K.
+	// combobox/listbox wiring, the focus trap, and the actions.
 	//
 	// the citation pane carries a copy button in two forms —
 	// the plain provenance line and the same line plus the view's deep
@@ -66,11 +59,10 @@
 	// existing runQuery path: the query fires, the view commits as
 	// its own history entry, the recent moves to the front.  No
 	// recents, no band — a first-time landing renders exactly the
-	// page it was (owner ruling: recents only, no curated examples,
-	// no cluster census; REVISED 2026-09-26, — one curated
+	// page it was: recents only, no curated examples,
+	// no cluster census; one curated
 	// citation SPECIMEN exhibit is allowed, example queries and
-	// cluster census stay out).  API mode only; the static face is
-	// frozen.
+	// cluster census stay out.
 	//
 	// the pane's machine values finish like the instrument
 	// they belong to — the chunk id renders 8…6 with click-to-copy of
@@ -91,43 +83,36 @@
 	//
 	// the list shows the corpus's best face, display-path
 	// only — excerpt hygiene (collapsed dot leaders, joined
-	// end-of-line hyphenation) happens in $lib/data.js's api path;
+	// end-of-line hyphenation) happens in the data module's display path;
 	// here, contents rows carry a leader-dot badge (NEVER demoted —
 	// ranking is not ours to change) and consecutive same-source runs
 	// >= 3 fold their path repetition (the source renders once, with
-	// a ×n count; the run's other rows omit it).  Both are api-mode
-	// affordances: the static face renders every source, unbadged,
-	// exactly as it did.
+	// a ×n count; the run's other rows omit it).
 	//
 	// every citation reaches its document — the source
 	// path renders as an anchor into the file's public GitHub
 	// repository (rows document-level, the pane's Fortran chunks
 	// line-anchored via their own text header; the link arrives as
-	// DATA from $lib/data.js's api path, so the static face's plain
-	// paths are frozen by construction).  The api row's primary
+	// DATA from the data module).  A row's primary
 	// action becomes a STRETCHED LINK over the card — a real anchor
 	// inside a button is invalid HTML, and the stretched form keeps
 	// click, Enter AND middle-click (the href is the deep
 	// link, so a new tab restores this exact view).
 	//
-	// file:// degraded mode: both backends fetch over HTTP, so an
+	// file:// degraded mode: the page fetches over HTTP, so an
 	// offline folder copy replaces the search box with a notice
 	// pointing at the CLI/MCP faces.  The protocol is detected in
 	// onMount — never attempt a query there.
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { CITATION_VIEW, chunkHref, fetchCorpus, fetchVerdicts, getChunk, getSwitchRuns, loadSpecimen, openReindexEvents, searchChunks, SPECIMEN_TERMS, startReindex, syntheticRow } from '$lib/data.js';
+	import { fetchCorpus, fetchSession, fetchVerdicts, getChunk, loadSpecimen, onRefused, openReindexEvents, searchChunks, SPECIMEN_TERMS, startReindex, syntheticRow } from '$lib/data.js';
 	import { createInstantSearch } from '$lib/instant.js';
 	import { markTextNodes } from '$lib/highlight.js';
 	import { readView, sameView, viewHref } from '$lib/urlstate.js';
 	import { buildCommands, extractChunkId, isChunkId, loadRecents, moveSel, pushRecent } from '$lib/palette.js';
 	import { citationForms } from '$lib/citeformat.js';
-	import { pageUrl, switchDocsUrl, SOURCE_REPOS, MODULE_REPOS } from '$lib/srclink.js';
+	import { pageUrl, pinsFromCorpus, sourceUrl, switchDocsUrl, SOURCE_REPOS, MODULE_REPOS } from '$lib/srclink.js';
 
 	const LIMIT = 10;
-
-	// the URL carries state only in api mode — the static face
-	// never reads it, writes it, or renders the controls that set it
-	const URL_STATE = CITATION_VIEW === 'inline';
 
 	let query = $state('');
 	// 2026-10-18: the box's last-seen text, tracked OUTSIDE bind:value —
@@ -141,7 +126,16 @@
 	// a live swap animating every row at once reads as a flash
 	let liveTyping = $state(false);
 	let offline = $state(false); // file:// — search unavailable
-	// the active cluster filter (api mode, ): '' = all clusters
+	// the service refused this tab: it carries no valid ign for it
+	// (a typed address, a bookmark, or a tab from before a restart).
+	// One message with the remedy takes the workbench's place; the
+	// masthead stays, with its color scheme switch
+	let noIgn = $state(false);
+	// the second value a rebuild request from this page carries. It
+	// comes in the session answer, which only this page can read.
+	// Plain variable: never rendered.
+	let pageKey = '';
+	// the active cluster filter: '' = all clusters
 	let cluster = $state('');
 	// per-cluster chip data mirrored from the controller snapshots
 	let facets = $state([]);
@@ -158,7 +152,9 @@
 	let didYouMean = $state(null); // : zero-hit boundary pick
 	let completionWords = $state([]); // : [{word, count, adjacent}] on that boundary
 	let separateTerms = $state([]); // (c): [{term, count}] when nothing combines
+	let absentLegs = $state([]); // optional corpus legs absent at build time
 	let results = $state([]); // rows from searchChunks()
+	const exactShown = $derived(results.filter((r) => !r.completion).length);
 	let error = $state('');
 	// mid-typing 4xx (dangling FTS5 syntax): a "keep typing" pause,
 	// never a red error
@@ -166,15 +162,15 @@
 	// a show-more batch is in flight (the list keeps its rows
 	// and meta — only the control itself goes busy)
 	let fetchingMore = $state(false);
-	// inline citation (api mode): { chunkId, loading, chunk | null,
-	// matched, score } — the last two (why-this-result)
-	// come from the hit row and stay undefined in static mode, where
-	// the panel simply does not render
+	// the open citation: { chunkId, loading, chunk | null, matched,
+	// score }; the last two (why-this-result) come from the hit row
+	// and stay undefined for a chunk opened by its id, where the
+	// panel does not render
 	let cite = $state(null);
-	// the landing specimen — one real chunk exhibited in
-	// the pane before any search (api mode only; null until loaded,
-	// and null on ANY failure — the pane then falls back to its quiet
-	// placeholder, a landing never shows an error it cannot fix)
+	// the landing specimen: one real chunk exhibited in the pane
+	// before any search (null until loaded, and null on ANY failure:
+	// the pane then falls back to its quiet placeholder, a landing
+	// never shows an error it cannot fix)
 	let specimen = $state(null);
 	let specText = $state(null); // the specimen's .text box — walked after render
 	// keyboard selection index into results (-1 = none)
@@ -187,18 +183,7 @@
 	let marks = $state([]);
 	let mIdx = $state(0);
 	let textEl = $state(null); // the pane's .text box — walked after render
-	// the catalog cross-reference of the open citation —
-	// { catalog: 'built'|'absent', runs: [{run, family, value}] } when
-	// the open chunk is a source_switch citation (its section IS the
-	// switch name, the ruled join key), else null (no panel).  Both
-	// zero states are DATA, rendered verbatim: an absent artifact is
-	// "catalog not built", an empty runs list is "no cataloged run
-	// sets this switch" — never curated examples (design-audit ruling
-	// 2026-09-26).  Api mode only; any fetch failure quietly drops
-	// the panel (a bonus cross-reference is never a complaint).
-	let xruns = $state(null);
-
-	// command palette (api mode only): pQuery is the
+	// the command palette: pQuery is the
 	// palette's own box, pSel its keyboard ring, recents the persisted
 	// query history.  pReturn holds the element to hand focus back to
 	// when the dialog closes (never rendered, plain variable).
@@ -211,6 +196,26 @@
 	let corpusDate = $derived(
 		corpusInfo ? new Date(corpusInfo.built_at).toISOString().slice(0, 10) : ''
 	);
+	const corpusPins = $derived(pinsFromCorpus(corpusInfo));
+	function applyCorpus(d) {
+		corpusInfo = d;
+		const pins = pinsFromCorpus(d);
+		if (results.length) {
+			results = results.map((r) => ({ ...r, sourceUrl: sourceUrl(r.source, '', pins) }));
+		}
+		if (cite?.chunk) {
+			cite.chunk = {
+				...cite.chunk,
+				sourceUrl: sourceUrl(cite.chunk.source, cite.chunk.text, pins)
+			};
+		}
+		if (specimen) {
+			specimen = {
+				...specimen,
+				sourceUrl: sourceUrl(specimen.source, specimen.text, pins)
+			};
+		}
+	}
 	// freshness: verdicts (the /status body) checked lazily after
 	// every page load and once per 24 h in a living tab, re-fetched
 	// on every modal open; verdictState drives the band's honest
@@ -247,6 +252,9 @@
 	);
 	let carriedLegs = $derived(
 		verdicts?.legs?.filter((l) => l.verdict === 'carried') ?? []
+	);
+	let absentStatusLegs = $derived(
+		verdicts?.legs?.filter((l) => l.verdict === 'absent') ?? []
 	);
 	let frozenAsShipped = $derived(
 		!!verdicts && verdicts.repos_present === 0 && carriedLegs.length > 0
@@ -297,8 +305,7 @@
 		buildCommands({ text: pQuery, facets, cluster, recents })
 	);
 
-	// workbench split: API mode only — static mode keeps its
-	// frozen single-column page (clicks navigate to citation pages).
+	// workbench split.
 	// From the first search on, the layout reserves the detail column:
 	// the pane holds the open citation or a quiet placeholder, so
 	// reading happens beside the list at >=68rem — and below it,
@@ -307,21 +314,20 @@
 	// the workbench too — the pane does not wait for a search to exist.
 	// the landing exhibit engages the workbench too — the
 	// page opens as the workbench AT REST, the specimen pane beside
-	// the instrument (owner-directed revision of the zero-state
-	// ruling, 2026-09-26: one curated citation exhibit in, curated
-	// example queries and cluster census still out).  specimenOn is
+	// the instrument (the zero state allows one curated citation
+	// exhibit; curated example queries and the cluster census stay
+	// out).  specimenOn is
 	// the recents band's own gate family: clean slate, nothing typed,
 	// nothing running, no pane open — Esc back to zero restores it.
 	const specimenOn = $derived(
-		CITATION_VIEW === 'inline' &&
-			!offline &&
-			!!specimen &&
-			!query.trim() &&
-			!running &&
-			!searched &&
-			!cite
+		!offline &&
+		!!specimen &&
+		!query.trim() &&
+		!running &&
+		!searched &&
+		!cite
 	);
-	const splitOn = $derived(CITATION_VIEW === 'inline' && (running || searched || !!cite || specimenOn));
+	const splitOn = $derived(running || searched || !!cite || specimenOn);
 
 	// the all-pill's count — SUM(facets). Computes
 	// facets WITHOUT the active filter, so this stays the UNFILTERED
@@ -333,9 +339,10 @@
 	// matchMedia drives every breakpoint-aware behavior.  `stacked`
 	// feeds the template (the hint's location word); handlers read
 	// `wide.matches` plainly instead, so a viewport crossing 68rem can
-	// never re-fire an open-scroll.  SSR/prerender (the static build's
-	// index): window is absent, wide is null, stacked starts true — no
-	// prerendered markup reads it, so nothing mismatches on hydration.
+	// never re-fire an open-scroll.  SSR/prerender (the build's
+	// prerender pass): window is absent, wide is null, stacked starts
+	// true; no prerendered markup reads it, so nothing mismatches on
+	// hydration.
 	const wide =
 		typeof window === 'undefined' ? null : window.matchMedia('(min-width: 68rem)');
 	let stacked = $state(!wide?.matches);
@@ -361,6 +368,7 @@
 			didYouMean = s.didYouMean ?? null;
 			completionWords = s.completionWords ?? [];
 			separateTerms = s.separateTerms ?? [];
+			absentLegs = s.absentLegs ?? [];
 			// a show-more batch GROWS the list (rows keyed by
 			// chunk id) — selection, pane anchor and URL survive it;
 			// only a fresh result set resets them
@@ -422,7 +430,7 @@
 	// these), 'replace' for in-place refinements (typing, reset).
 	// Identical views write nothing, so popstate restores never echo.
 	function syncUrl(mode) {
-		if (!URL_STATE || offline) return;
+		if (offline) return;
 		const view = { q: query, cluster, chunk: cite?.chunkId ?? '' };
 		if (sameView(window.location.search, view)) return;
 		const href = viewHref(view, window.location.pathname);
@@ -461,9 +469,20 @@
 	// the modal's opener (a click-lazy fetch would hide the opener
 	// until first click: a deadlock, caught in the live smoke)
 	onMount(() => {
-		fetchCorpus().then((d) => { if (d) corpusInfo = d; }).catch(() => {});
+		// set before the first request: a refusal then switches the
+		// page to its one message, whatever request meets it first
+		onRefused(() => {
+			noIgn = true;
+		});
+		fetchCorpus().then((d) => { if (d) applyCorpus(d); }).catch(() => {});
 		if (window.location.protocol === 'file:') offline = true;
-		if (URL_STATE && !offline) {
+		if (!offline) {
+			// the page key for this tab's rebuild requests
+			fetchSession()
+				.then((s) => {
+					pageKey = s?.pageKey ?? '';
+				})
+				.catch(() => {});
 			// the lazy freshness verdict: background-only, after the
 			// page is up (never blocking first paint or the search
 			// box), once per load, plus one re-check per 24 h in a
@@ -478,25 +497,23 @@
 			// then ANNOUNCES a job started anywhere (the chip turns
 			// indexing with the elapsed ticking); after a terminal it
 			// closes for good until the next confirm or modal-open
-			// re-opens it (the ruled close discipline)
+			// re-opens it (the close discipline)
 			ensureStream();
 		}
 		// the persisted scheme (recents-style tolerance —
 		// malformed data and unavailable storage both answer 'auto').
 		// Applies even offline: theming is cosmetic.  Known minor: a
 		// forced choice paints one system-themed frame before
-		// hydration (app.html is shared with the frozen static face,
-		// so no pre-paint script rides there).
-		if (URL_STATE) {
-			try {
-				const t = window.localStorage.getItem(THEME_KEY);
-				if (t === 'light' || t === 'dark') theme = t;
-			} catch {
-				/* storage unavailable — stay auto */
-			}
-			applyTheme();
+		// hydration (app.html carries no script that sets the theme
+		// before paint).
+		try {
+			const t = window.localStorage.getItem(THEME_KEY);
+			if (t === 'light' || t === 'dark') theme = t;
+		} catch {
+			/* storage unavailable: stay auto */
 		}
-		if (URL_STATE && !offline) {
+		applyTheme();
+		if (!offline) {
 			// deep link: ?q=&cluster=&chunk= drive the app on load —
 			// the query auto-runs, the chunk anchors to the results
 			const view = readView(window.location.search);
@@ -528,11 +545,11 @@
 		}
 		// '/' from anywhere focuses search — never while typing, never
 		// with a modifier (⌘K is the palette's, ). ⌘K / Ctrl-K
-		// toggles the palette (api mode only): opens with focus on its
+		// toggles the palette: opens with focus on its
 		// combobox, closes with focus handed back where it came from.
 		const onKey = (ev) => {
 			if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key.toLowerCase() === 'k') {
-				if (!URL_STATE || offline) return;
+				if (offline || noIgn) return;
 				ev.preventDefault();
 				if (paletteOpen) closePalette();
 				else openPalette();
@@ -557,7 +574,7 @@
 		wide?.addEventListener('change', onWide);
 		return () => {
 			window.removeEventListener('keydown', onKey);
-			if (URL_STATE) window.removeEventListener('popstate', onPop);
+			window.removeEventListener('popstate', onPop);
 			wide?.removeEventListener('change', onWide);
 			clearTimeout(copyTimer);
 			clearTimeout(idTimer);
@@ -579,7 +596,7 @@
 	// path — its words may still hit, and the zero-hit card teaches
 	// Enter for that case.
 	function type(q) {
-		// 2026-10-18, completing the new-search-starts-at-'all' ruling:
+		// A new search starts at 'all', so
 		// the filter belongs to the result set it was set on — the
 		// first keystroke that EDITS the query text starts a new
 		// search, so the live (typeahead) requests drop the stale
@@ -592,7 +609,7 @@
 		// file:// — never attempt anything
 		if (offline) return;
 		clearTimeout(idTimer);
-		if (URL_STATE && isChunkId(q)) {
+		if (isChunkId(q)) {
 			inst.input('');
 			idTimer = setTimeout(() => resolveIdLive(extractChunkId(q)), 150);
 			return;
@@ -608,15 +625,14 @@
 		// CARRIES a 40-hex chunk id (a bare id, a copied citation
 		// line, a deep-link URL) resolves THAT chunk through the pane
 		// instead of querying FTS — everything the app copies out
-		// resolves when it comes back.  Api mode only: the static
-		// face's submit stays a plain search (frozen at v1-static).
-		const pasted = URL_STATE ? extractChunkId(query) : null;
+		// resolves when it comes back.
+		const pasted = extractChunkId(query);
 		if (pasted) {
 			openPastedChunk(pasted);
 			return;
 		}
 		cite = null; // a committed new query invalidates the pane
-		// 2026-10-18 owner ruling: a NEW search starts at 'all' — the
+		// A NEW search starts at 'all': the
 		// cluster filter is a view on ONE result set, never a sticky
 		// preference carried into the next query
 		cluster = '';
@@ -664,9 +680,8 @@
 	// A committed query from ANY path (form submit, palette run,
 	// palette recent) records a recent — via the module's injected
 	// storage, so a locked-down browser silently loses recents
-	// without breaking anything.  Api mode only.
+	// without breaking anything.
 	function recordRecent(q) {
-		if (!URL_STATE) return;
 		recents = pushRecent(window.localStorage, q);
 	}
 
@@ -771,8 +786,9 @@
 	async function openCorpus() {
 		if (!corpusInfo && !corpusError) {
 			try {
-				corpusInfo = await fetchCorpus();
-				if (!corpusInfo) corpusError = 'unavailable';
+				const loaded = await fetchCorpus();
+				if (loaded) applyCorpus(loaded);
+				else corpusError = 'unavailable';
 			} catch {
 				corpusError = 'unreachable';
 			}
@@ -780,7 +796,12 @@
 		corpusOpen = true;
 		tick().then(() => corpusDialog?.focus());
 		refreshVerdicts();
-		pickupJob();
+		// a rebuild may be running that this page did not start (a
+		// second tab): the stream closed at the last finish, so opening
+		// the panel opens it again, and it announces the job here. A
+		// job this page already knows of shows its live frame at once
+		ensureStream();
+		if (reindexPhase === 'running') progressOpen = true;
 	}
 	async function refreshVerdicts() {
 		verdictState = 'fetching';
@@ -793,9 +814,13 @@
 				verdicts = v.body;
 				verdictState = 'ok';
 			} else if (v && v.kind === 'absent') {
-				verdicts = null;
-				verdictNote = v.detail;
-				verdictState = 'absent';
+				if (reindexPhase === 'running' || /a rebuild is running/i.test(v.detail ?? '')) {
+					verdictState = verdicts ? 'ok' : 'idle';
+				} else {
+					verdicts = null;
+					verdictNote = v.detail;
+					verdictState = 'absent';
+				}
 			} else {
 				verdicts = null;
 				verdictState = 'unknown';
@@ -814,17 +839,23 @@
 	// replaces the 2 s poll.  Opened at page load (an idle slot then
 	// ANNOUNCES a job started anywhere) and re-opened by a confirm or
 	// a modal-open after a terminal closed it — the stream closes at
-	// every terminal (the ruled anti-zombie discipline: a settled slot
+	// every terminal (the anti-zombie discipline: a settled slot
 	// answers the terminal once more, idempotent, and this page never
 	// re-watches a finished job).  Everything below is idempotent
 	// under the stream's own snapshots, so a confirm's answer and the
-	// stream's running snapshot can land in either order.
+	// stream's running snapshot can land in either order.  When the
+	// service has stopped itself, the stream stops trying after a few
+	// failed tries and is forgotten here, so the next confirm opens a
+	// fresh one.
 	function ensureStream() {
 		if (stream) return;
 		stream = openReindexEvents({
 			onSnapshot: onStreamSnapshot,
 			onDelta: onStreamDelta,
-			onTerminal: onStreamTerminal
+			onTerminal: onStreamTerminal,
+			onGiveUp: () => {
+				stream = null;
+			}
 		});
 	}
 	// a snapshot while a job runs: adopt it (the reopen-mid-job,
@@ -878,7 +909,8 @@
 			// (skip the re-hash), else the check runs as always
 			void (async () => {
 				try {
-					corpusInfo = await fetchCorpus();
+					const loaded = await fetchCorpus();
+					if (loaded) applyCorpus(loaded);
 					corpusError = '';
 				} catch { /* the band still refreshes below */ }
 				if (job.verdict) {
@@ -950,7 +982,7 @@
 		// "starting..." that reads as a stall (force answers at once,
 		// so the line only ever flashes there)
 		reindexStarting = true;
-		const started = await startReindex(confirmMode === 'force');
+		const started = await startReindex(confirmMode === 'force', pageKey);
 		reindexStarting = false;
 		if (!started.ok) {
 			reindexPhase = 'closed';
@@ -1102,17 +1134,12 @@
 	// mouse parity)
 	function openRow(r, i) {
 		if (typeof i === 'number') sel = i;
-		if (CITATION_VIEW === 'page') {
-			// static mode: the same plain navigation a click performs
-			window.location.assign(chunkHref(r.chunkId));
-		} else {
-			openCitation(r.chunkId);
-			// the open citation is a committed view — Back closes the
-			// pane, Forward reopens it). The RESTORE path
-			// (popstate/deep link) calls openCitation directly and
-			// never pushes — the URL already is this view.
-			syncUrl('push');
-		}
+		openCitation(r.chunkId);
+		// the open citation is a committed view: Back closes the
+		// pane, Forward reopens it). The RESTORE path
+		// (popstate/deep link) calls openCitation directly and
+		// never pushes: the URL already is this view.
+		syncUrl('push');
 	}
 
 	// keep the keyboard selection in view as it moves
@@ -1206,23 +1233,14 @@
 			loading: true,
 			chunk: null
 		};
-		xruns = null; // : the cross-reference belongs to THIS citation
 		try {
-			cite.chunk = await getChunk(chunkId);
+			const chunk = await getChunk(chunkId);
 			// a superseded open can never plant its answer under a
-			// newer citation — the same staleness guard the
-			// cross-reference fetch below carries.  Without it, a slow
-			// fetch for hit A resolves after hit B was opened and
-			// writes A's text into B's pane (B's header, A's body).
+			// newer citation.  Without it, a slow fetch for hit A
+			// resolves after hit B was opened and writes A's text
+			// into B's pane (B's header, A's body).
 			if (cite?.chunkId !== chunkId) return;
-			// a source_switch citation cross-references the
-			// run catalog — its section IS the switch name (the ruled
-			// join key, verbatim).  Fired beside the chunk fetch, never
-			// awaited: the citation renders first, the muted panel lands
-			// when it lands (below the citation body, by ruling).
-			if (cite.chunk?.cluster === 'source_switch' && cite.chunk.section) {
-				loadSwitchRuns(cite.chunk.section, chunkId);
-			}
+			cite.chunk = chunk;
 		} catch (e) {
 			// a superseded open's failure is not the newer pane's error
 			if (cite?.chunkId === chunkId) {
@@ -1252,26 +1270,6 @@
 		}
 	}
 
-	// the catalog cross-reference fetch, guarded by the
-	// pane's chunk — a superseded open can never plant its answer under
-	// a newer citation.  Any failure drops the panel quietly (a bonus
-	// cross-reference is never a complaint the pane cannot fix).
-	async function loadSwitchRuns(section, chunkId) {
-		try {
-			const d = await getSwitchRuns(section);
-			if (cite?.chunkId === chunkId && d) xruns = d;
-		} catch {
-			/* quiet */
-		}
-	}
-
-	// run names are FAMILY/variant — the panel splits them
-	// for scanning (variant is the run, family the context it groups
-	// under in the run-name sort)
-	function runVariant(run) {
-		return run.split('/')[1] ?? run;
-	}
-
 	// copy the citation — the plain provenance line, or the same
 	// line plus the view's deep link (what you paste restores what you
 	// see, the round-trip). The status is honest: 'copied' only
@@ -1291,8 +1289,7 @@
 	// light), persisted beside the recents.  'auto' follows the OS
 	// (the standing v1 doctrine and still the default); the forced
 	// states set data-theme on <html>, which tokens.css honors over
-	// the prefers-color-scheme media query.  Api mode only — the
-	// static face keeps follow-the-OS (frozen).
+	// the prefers-color-scheme media query.
 	let theme = $state('auto');
 	const THEME_KEY = 'askthedocs.theme';
 
@@ -1315,12 +1312,33 @@
 	}
 
 	async function writeClipboard(text, kind) {
-		try {
-			await navigator.clipboard.writeText(text);
-			copied = kind;
-		} catch {
-			copied = 'fail';
+		let ok = false;
+		if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+			try {
+				await navigator.clipboard.writeText(text);
+				ok = true;
+			} catch {
+				ok = false;
+			}
 		}
+		if (!ok && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+			const ta = document.createElement('textarea');
+			ta.value = text;
+			ta.setAttribute('readonly', '');
+			ta.style.position = 'fixed';
+			ta.style.top = '-9999px';
+			ta.style.left = '-9999px';
+			document.body.appendChild(ta);
+			ta.select();
+			try {
+				ok = document.execCommand('copy');
+			} catch {
+				ok = false;
+			} finally {
+				document.body.removeChild(ta);
+			}
+		}
+		copied = ok ? kind : 'fail';
 		clearTimeout(copyTimer);
 		copyTimer = setTimeout(() => {
 			copied = '';
@@ -1397,48 +1415,43 @@
 	// contents-row badge for a TOC hit (the card-covering anchor
 	// receives the hover those chips used to own)
 	function rowTip(r, i) {
-		if (URL_STATE && CITATION_VIEW === 'inline') {
-			const ru = srcRun(i);
-			if (ru.n >= 3 && ru.first)
-				return `${ru.n} consecutive hits from this source: the ${ru.n - 1} rows below omit the repeated path`;
-			if (r.toc) return 'table-of-contents row: dot leaders collapsed in display';
-		}
+		const ru = srcRun(i);
+		if (ru.n >= 3 && ru.first)
+			return `${ru.n} consecutive hits from this source: the ${ru.n - 1} rows below omit the repeated path`;
+		if (r.toc) return 'table-of-contents row: dot leaders collapsed in display';
 		return undefined;
 	}
 </script>
 
-<!-- class:wide — the page widens into the workbench the
-     moment the split opens (first search); static mode never widens. -->
-<!-- data-api — the cluster palette's badge restyle rides
-     this attribute; the static face (no URL_STATE) carries no
-     data-api, so its badges keep the frozen amber. -->
-<main class:wide={splitOn} data-api={URL_STATE ? '' : undefined}>
+<!-- class:wide: the page widens into the workbench the
+     moment the split opens (first search). -->
+<!-- data-api marks the page served with the service; the cluster
+     palette's badge restyle rides this attribute. -->
+<main class:wide={splitOn} data-api>
 	<header class="masthead reveal reveal-1">
 		<p class="overline">SOLPS-ITER knowledge layer</p>
 		<div class="wordmark">
 			<h1>askthedocs</h1>
 			<span class="tick" aria-hidden="true"></span>
 		</div>
-		<!-- the color-scheme keycap (api mode only) — one mono
+		<!-- the color-scheme keycap: one mono
 		     chip cycling auto → dark → light; 'auto' follows this
 		     device, the forced states override the media query. -->
-		{#if URL_STATE}
-			<button
-				type="button"
-				class="theme-toggle"
-				onclick={cycleTheme}
-				aria-label={`Color scheme: ${theme}${theme === 'auto' ? ' (follows this device)' : ''}; click to cycle auto, dark, light`}
-				title="Color scheme: cycles auto, dark, light"
-			>
-				{theme}
-			</button>
-		{/if}
+		<button
+			type="button"
+			class="theme-toggle"
+			onclick={cycleTheme}
+			aria-label={`Color scheme: ${theme}${theme === 'auto' ? ' (follows this device)' : ''}; click to cycle auto, dark, light`}
+			title="Color scheme: cycles auto, dark, light"
+		>
+			{theme}
+		</button>
 		<p class="tagline">Answers in seconds: every claim carries its citation.</p>
 		<!-- the corpus provenance line — when this index was
 		     built, over how many repositories.  The DATE LINE is the
 		     clickable element (the tagline stays copy); it opens the
-		     repository modal.  Rendered only when the service answered
-		     (api mode) — absence is honest, never a fake date. -->
+		     repository modal.  Rendered only when the service
+		     answered: absence is honest, never a fake date. -->
 		{#if corpusInfo}
 			<!-- the chip IS the verdict face: neutral until a check
 			     answers, green when current, red + the finding when
@@ -1482,15 +1495,24 @@
 				<code>search_docs</code> / <code>get_chunk</code> tools.
 			</p>
 		</div>
+	{:else if noIgn}
+		<!-- the service refused this tab: it has no valid ign for it
+		     (a typed address, a bookmark, a tab from before a restart).
+		     One message, and the remedy resolves it in one step: the
+		     command opens a tab that carries the ign. No sign-in
+		     panel. -->
+		<div class="notice card-in" role="alert">
+			<h2>This page has no valid ign for this service.</h2>
+			<p>Run <code>askthedocs open</code> and use the tab it opens.</p>
+		</div>
 	{:else}
 		<!-- workbench: the master column (instrument +
 		     results) and the detail column (citation pane) side by
-		     side; stacked below 68rem, a plain block in static mode —
-		     where no pane ever renders. the instrument
+		     side; stacked below 68rem, a plain block. The instrument
 		     itself lives INSIDE the master column — the landing opens
 		     as the workbench at rest and the search box never spans
 		     past the list it governs (in the split the pane owns the
-		     remaining width; stacked and static the flow order is
+		     remaining width; stacked, the flow order is
 		     exactly what it always was). -->
 		<div class="bench" class:split={splitOn}>
 			<div class="master">
@@ -1531,15 +1553,14 @@
 				<!-- keyboard teaching lives HERE, once — the .spec line,
 				     where the keys it names sit directly above.  The keybind
 				     segment (.keys) carries its own separators so a coarse
-				     pointer drops it whole; the functional claims (bm25,
-				     citations) are unconditional. -->
+				     pointer drops it whole. -->
 				<p class="spec reveal reveal-4">
-					{#if !URL_STATE}bm25 over FTS5 · {/if}every hit cites source, section, page<span class="keys"> · <kbd>/</kbd> to search · <kbd>↑↓</kbd> select · <kbd>↵</kbd> open{#if URL_STATE} · <kbd>⌘K</kbd> commands{/if}</span>
+					bm25 over FTS5 · every hit cites source, section, page<span class="keys"> · <kbd>/</kbd> to search · <kbd>↑↓</kbd> select · <kbd>↵</kbd> open · <kbd>⌘K</kbd> commands</span>
 				</p>
 
-				{#if URL_STATE && !offline && !query.trim() && !searched && !running && !cite && recents.length}
-					<!-- the recents band — the landing state's way back
-					     in.  The gate is the landing state itself (api mode, not
+				{#if !offline && !query.trim() && !searched && !running && !cite && recents.length}
+					<!-- the recents band: the landing state's way back
+					     in.  The gate is the landing state itself (not
 					     offline, box empty, no search ever run or cleared back to
 					     zero, no pane open) AND recents existing; a first-time
 					     visitor sees none of this markup.  Each button is the
@@ -1572,8 +1593,10 @@
 						<p class="error-head">Search failed</p>
 						<p class="error-msg">{error}</p>
 						<p class="error-hint">
-							The service may be unreachable or the query invalid. Edit the
-							query to retry — the same corpus answers from the terminal
+							The service may be unreachable, or the query invalid. The
+							service stops itself when it is not used for some hours: run
+							<code>askthedocs open</code> to start it again. Or edit the
+							query to retry. The same corpus answers from the terminal
 							(<code>askthedocs search QUERY</code>) and over MCP
 							(<code>search_docs</code>).
 						</p>
@@ -1608,7 +1631,7 @@
 							{#if cluster}<span class="of">of {allCount}</span>{/if}
 							{total === 1 ? 'hit' : 'hits'}
 							{#if cluster}<span class="in">in {cluster}</span>{/if}
-							{#if total > results.length}(showing {results.length}){/if}
+							{#if total > exactShown}(showing {exactShown}){/if}
 							<!-- while typing, the completion tier rides
 							     below the exact tier — the count line says so,
 							     so the number never lies about the list -->
@@ -1616,42 +1639,21 @@
 								<span class="sugg">+ {completionsTotal} suggestions</span>
 							{/if}
 						</p>
-						{#if total > 0}
-							<!-- the hint says where the citation opens.
-							     : the keybind coaching moved out — teaching
-							     lives once, in the .spec line.
-							     (owner, 2026-09-26): the api face DROPS the
-							     hint — the pane's own placeholder ("Select a hit
-							     and the full chunk appears here…") is the single
-							     teacher, teaching by being the destination; the
-							     stacked phone keeps its affordance in 
-							     auto-scroll-into-view.  Two surfaces teaching one
-							     action was the once-rule violated one layer
-							     down.  The static face keeps its frozen line, now
-							     literal — its ternary arm always read 'beside'
-							     there anyway. -->
-							{#if !URL_STATE}
-								<p class="hint">
-									Click a hit: its citation opens beside the list.
-								</p>
-							{/if}
-						{/if}
 						<!-- data, state: cluster chips with
 						     live counts — the drill-in.  Counts are the
 						     FULL per-cluster breakdown (server computes
 						     them without the filter), so the other chips
 						     keep their counts while one is active; the
 						     active chip is a toggle — click it again to
-						     widen back.  API mode only: static mode has
-						     no chips and no URL state (frozen face).
-						     (owner ruling 2026-09-26): the row is
+						     widen back.
+						     The row is
 						     a COMPLETE view selector — the leading "all"
 						     pill is the unfiltered state's visible home
 						     (pressed when no filter is on; its count is
 						     SUM(facets), the unfiltered total, so a
 						     filtered view quantifies its own hidden
 						     remainder and the way out is one click). -->
-						{#if URL_STATE && facets.length > 1}
+						{#if facets.length > 1}
 							<div class="chips" role="group" aria-label="Filter by cluster">
 								<button
 									type="button"
@@ -1686,7 +1688,7 @@
 					     with the honest one-liner under it.  Plain click is
 					     a no-op (the pane is already open on this row);
 					     modifier clicks keep the native deep-link. -->
-					{#if URL_STATE && cite && !searched && !running}
+					{#if cite && !searched && !running}
 						{#if cite.chunk}
 							<p class="meta"><span class="count">1</span> chunk: opened by id</p>
 							<ol class="results">
@@ -1716,7 +1718,7 @@
 							<!-- id-shaped text mid-typing — the generic
 							     vocabulary advice is nonsense for a 40-hex id;
 							     say what the box will actually do with it -->
-							{#if URL_STATE && extractChunkId(query)}
+							{#if extractChunkId(query)}
 								<p class="empty-head">That is a chunk id: search reads it as one long word.</p>
 								<ul>
 									<li>press Enter to open its citation: the id resolves exactly, no ranking involved</li>
@@ -1772,6 +1774,11 @@
 										{/each}.
 									</p>
 								{/if}
+								{#if absentLegs.length}
+									<p class="absent-note">
+										Not indexed in this copy (optional, not on disk at build time): {absentLegs.join(', ')}.
+									</p>
+								{/if}
 								<ul>
 									<li>every term must appear in a chunk: try fewer, more general terms</li>
 									<li>terms match whole words, either number (condition finds conditions too); no wildcards or fuzzy stemming</li>
@@ -1798,44 +1805,33 @@
 								data-selected={i === sel ? '' : undefined}
 								data-open={cite?.chunkId === r.chunkId ? '' : undefined}
 							>
-								{#if CITATION_VIEW === 'page'}
-									<!-- data-sveltekit-reload: leave the app for a plain
-									     static citation page — no client-side route. -->
-									<a class="hit" href={chunkHref(r.chunkId)} data-sveltekit-reload>
-										{@render row(r, i)}
-									</a>
-								{:else}
-									<!-- api mode: no static citation pages exist — the
-									     chunk renders in the detail pane from the
-									     service. : the card's primary action
-									     is a STRETCHED LINK (a real anchor covering
-									     the card) — the row keeps click + Enter AND
-									     gains middle/cmd-click (the href is the
-									     deep link; a new tab restores this
-									     exact view), while the source path renders
-									     as its OWN anchor inside — an anchor inside
-									     a button is invalid HTML, and this form is.
-									     aria-current ties the pane to its row; the
-									     click passes its own index so the visible
-									     selection matches the keyboard's. -->
-									<div class="hit">
-										<a
-											class="hit-open"
-											href={viewHref({ q: query, cluster, chunk: r.chunkId }, '')}
-											aria-current={cite?.chunkId === r.chunkId ? 'true' : undefined}
-											aria-label={`Open ${r.source || r.chunkId}`}
-											title={rowTip(r, i)}
-											onclick={(e) => {
-												// modifier clicks keep the browser's
-												// native anchor behavior (new tab etc.)
-												if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-												e.preventDefault();
-												openRow(r, i);
-											}}
-										></a>
-										{@render row(r, i)}
-									</div>
-								{/if}
+								<!-- the chunk renders in the detail pane from the service.
+								     The card's primary action is a STRETCHED LINK (a real
+								     anchor covering the card): the row keeps click + Enter
+								     AND gains middle/cmd-click (the href is the deep
+								     link; a new tab restores this exact view), while the
+								     source path renders as its OWN anchor inside (an
+								     anchor inside a button is invalid HTML, and this
+								     form is).  aria-current ties the pane to its row; the
+								     click passes its own index so the visible
+								     selection matches the keyboard's. -->
+								<div class="hit">
+									<a
+										class="hit-open"
+										href={viewHref({ q: query, cluster, chunk: r.chunkId }, '')}
+										aria-current={cite?.chunkId === r.chunkId ? 'true' : undefined}
+										aria-label={`Open ${r.source || r.chunkId}`}
+										title={rowTip(r, i)}
+										onclick={(e) => {
+											// modifier clicks keep the browser's
+											// native anchor behavior (new tab etc.)
+											if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+											e.preventDefault();
+											openRow(r, i);
+										}}
+									></a>
+									{@render row(r, i)}
+								</div>
 							</li>
 						{/each}
 					</ol>
@@ -1844,13 +1840,13 @@
 					     the control renders iff hits remain beyond the rows
 					     shown, and each click asks the SAME search endpoint
 					     for a bigger `limit` (no new endpoint, no offset).
-					     Api mode only: the static face is frozen.  The label
+					     The label
 					     counts the honest remainder; the counter above reads
 					     the live row count; the control vanishes at
 					     exhaustion. Paging never writes the URL: the
 					     q, cluster and chunk parameters mean the same thing
 					     at any depth). -->
-					{#if CITATION_VIEW === 'inline' && searched && !running && !error && results.length < total}
+					{#if searched && !running && !error && exactShown < total}
 						<div class="morebar">
 							<button
 								type="button"
@@ -1859,7 +1855,7 @@
 								aria-busy={fetchingMore ? 'true' : undefined}
 								onclick={() => inst.more()}
 							>
-								{fetchingMore ? 'Loading…' : `Show ${Math.min(LIMIT, total - results.length)} more`}
+								{fetchingMore ? 'Loading…' : `Show ${Math.min(LIMIT, total - exactShown)} more`}
 							</button>
 						</div>
 					{/if}
@@ -1877,7 +1873,15 @@
 						<h2>
 							Citation{#if searched && results.length}
 								{@const ro = results.findIndex((r) => r.chunkId === cite.chunkId)}
-								{#if ro >= 0}<span class="rank-echo"> · result {ro + 1} of {total}</span>{/if}
+								{#if ro >= 0}
+									{#if results[ro].completion}
+										{@const co = results.slice(0, ro + 1).filter((r) => r.completion).length}
+										<span class="rank-echo"> · suggestion {co} of {completionsTotal || results.filter((r) => r.completion).length}</span>
+									{:else}
+										{@const eo = results.slice(0, ro + 1).filter((r) => !r.completion).length}
+										<span class="rank-echo"> · result {eo} of {total}</span>
+									{/if}
+								{/if}
 							{/if}
 						</h2>
 						{#if cite.loading}
@@ -1904,10 +1908,10 @@
 										<a class="source" href={cite.chunk.sourceUrl.url} target="_blank" rel="noreferrer noopener" title={srcTip(cite.chunk.sourceUrl)}>{@render srcpath(cite.chunk.source || cite.chunk.chunkId, true)}</a>
 									{/if}
 								{:else}
-									<span class="source">{@render srcpath(cite.chunk.source || cite.chunk.chunkId, true)}</span>
+									<span class="source">{@render srcpath(cite.chunk.source || cite.chunk.chunkId)}</span>
 								{/if}
 								{#if cite.chunk.cluster === 'source_switch'}
-									<!-- (owner ruling 2026-09-29): the DUAL label —
+									<!-- The DUAL label:
 									     the synthetic b2mn.dat stays plain text linking
 									     to nothing (the srclink rule, unchanged), while
 									     BESIDE it this link names where the chunk's
@@ -1915,11 +1919,10 @@
 									     pinned file (b2input.xml in the B2.5 module
 									     repo), in the same source-link styling every
 									     other cluster's row uses.  File-level, no #L
-									     anchor — the section value below (the switch
-									     name, the catalog join key) is the
-									     precision instrument, each name unique in
-									     b2input.xml. -->
-									{@const docs = switchDocsUrl()}
+									     anchor: the section value below (the switch
+									     name) is the precision instrument, each
+									     name unique in b2input.xml. -->
+									{@const docs = switchDocsUrl(corpusPins)}
 									<a class="source" href={docs.url} target="_blank" rel="noreferrer noopener" title={srcTip(docs)}>b2input.xml</a>
 								{/if}
 							</p>
@@ -2036,51 +2039,9 @@
 							{#key cite.chunk.chunkId}
 								<div class="text" bind:this={textEl}>{cite.chunk.text}</div>
 							{/key}
-							<!-- the catalog cross-reference — a
-							     source_switch citation's section IS the switch
-							     name (the ruled join key, VERBATIM, zero fuzzy
-							     matching); the panel lists the cataloged runs
-							     setting it, rendered from the artifact JSON the
-							     service reads at REQUEST time (askthedocs build
-							     never touches ../catalog).  Muted placement
-							     below the citation body + no curated examples
-							     in any zero state — both 2026-09-26
-							     design-audit rulings.  Api mode only: the
-							     panel renders from xruns, which stays null in
-							     static mode and for every other cluster. -->
-							{#if cite.chunk.cluster === 'source_switch' && xruns}
-								<aside class="xruns" aria-label="Cataloged runs setting this switch">
-									<p class="xruns-head">
-										{#if xruns.runs.length}
-											set by {xruns.runs.length}
-											{xruns.runs.length === 1 ? 'cataloged run' : 'cataloged runs'}
-										{:else}
-											run catalog
-										{/if}
-									</p>
-									{#if xruns.catalog !== 'built'}
-										<p class="xruns-note">catalog not built</p>
-									{:else if !xruns.runs.length}
-										<p class="xruns-note">no cataloged run sets this switch</p>
-									{:else}
-										<ul class="xruns-list">
-											{#each xruns.runs as r (r.run)}
-												<li>
-													<span class="xr-variant">{runVariant(r.run)}</span>
-													<span class="xr-family">{r.family}</span>
-													<code class="xr-value">{r.value}</code>
-												</li>
-											{/each}
-										</ul>
-										<p class="xruns-note">
-											values from the runs' effective b2mn.dat, read live from the run catalog
-										</p>
-									{/if}
-								</aside>
-							{/if}
 							{#if cite.matched.length || cite.score != null || cite.phraseHit || cite.identity}
 								<!-- why-this-result: data exists only when the
-								     backend supplied it (api mode); terms + counts + bm25,
+								     backend supplied it; terms + counts + bm25,
 								     with the honesty note — never a per-term score story.
 								     adds the phrase-tier line: why THIS hit leads —
 								     the plain query's terms sit adjacent in this chunk. -->
@@ -2163,7 +2124,7 @@
 							{#if specimen.sourceUrl}
 								<a class="source" href={specimen.sourceUrl.url} target="_blank" rel="noreferrer noopener" title={srcTip(specimen.sourceUrl)}>{@render srcpath(specimen.source || specimen.chunkId, true)}</a>
 							{:else}
-								<span class="source">{@render srcpath(specimen.source || specimen.chunkId, true)}</span>
+								<span class="source">{@render srcpath(specimen.source || specimen.chunkId)}</span>
 							{/if}
 						</p>
 						<dl class="provenance">
@@ -2194,7 +2155,7 @@
 						</dl>
 						{#if specimen.sourceUrl}
 							<p class="deepnote">
-								The source path opens the file in its public GitHub repository —
+								The source path opens the file in its public GitHub repository:
 								Fortran links carry the chunk's line range; GitHub's PDF viewer
 								takes no page anchor, so the page number in the citation is
 								the anchor.
@@ -2219,7 +2180,7 @@
 							</button>
 							<span class="copystatus" role="status" aria-live="polite">
 								{#if copied === 'fail'}
-									clipboard unavailable — the full chunk id rides the verify line below the text
+									clipboard unavailable: the full chunk id rides the verify line below the text
 								{:else if copied === 'id'}
 									chunk id on your clipboard
 								{:else if copied}
@@ -2252,7 +2213,7 @@
 </main>
 
 {#if paletteOpen}
-	<!-- the ⌘K command palette (api mode only). ARIA
+	<!-- the ⌘K command palette. ARIA
 	     combobox + listbox (APG): the input owns focus and the ring,
 	     options are aria-activedescendant targets; Esc closes and
 	     hands focus back to the opener; Tab stays trapped (the
@@ -2424,6 +2385,13 @@
 						</button>
 					{/if}
 				{/if}
+				{#if absentStatusLegs.length}
+					<p class="band-carried">optional, not indexed (not on disk): {absentStatusLegs.map((l) => l.name).join(', ')}</p>
+				{/if}
+			</div>
+		{/if}
+		{#if reindexRefusal || reindexPhase === 'running' || (reindexPhase === 'done' && reindexJob) || (reindexPhase === 'failed' && reindexJob)}
+			<div class="corpus-band corpus-reindex-status">
 				{#if reindexRefusal}
 					<p class="band-line refusal">reindex refused: {reindexRefusal}</p>
 				{/if}
@@ -2434,9 +2402,20 @@
 				{/if}
 				{#if reindexPhase === 'done' && reindexJob}
 					<p class="band-line done">rebuilt in {fmtDuration(reindexJob.duration_s)}: the index above is current</p>
+					{#if reindexJob.skipped_sources?.length}
+						<p class="band-line warning">
+							skipped {reindexJob.skipped_sources.length} unreadable {reindexJob.skipped_sources.length === 1 ? 'source' : 'sources'}: {reindexJob.skipped_sources.join(', ')}
+						</p>
+					{/if}
+					{#if reindexJob.update_notice}
+						<p class="band-line notice-update">{reindexJob.update_notice}</p>
+					{/if}
 				{/if}
 				{#if reindexPhase === 'failed' && reindexJob}
 					<p class="band-line failure">rebuild failed: {reindexJob.error ?? 'unknown error'}; the current index is untouched. Fix or remove the named sources, then rebuild again.</p>
+					{#if reindexJob.update_notice}
+						<p class="band-line notice-update">{reindexJob.update_notice}</p>
+					{/if}
 				{/if}
 			</div>
 		{/if}
@@ -2522,7 +2501,7 @@
 			     window: the frame's own global line carries the
 			     elapsed (the CLI display's own, streamed with the
 			     deltas) — the title's client-side twin was removed
-			     as redundant (owner ruling 2026-11-11); the
+			     as redundant; the
 			     client-side ticker survives for the CLOSED chip
 			     only, no frame being visible there.  Closing this
 			     window never stops the job — the chip carries the
@@ -2549,8 +2528,19 @@
 				<pre class="progress-frame" bind:this={progressFrame}>{#if reindexStarting && !frameLines.length}checking what changed on disk, the rebuild starts right after…{:else if frameLines.length}{#each frameLines as line, i (i)}<span class="fl">{line || ' '}</span>{'\n'}{/each}{:else}starting…{/if}</pre>
 				{#if reindexPhase === 'done' && reindexJob}
 					<p class="band-line done">rebuilt in {fmtDuration(reindexJob.duration_s)}: the index is current</p>
+					{#if reindexJob.skipped_sources?.length}
+						<p class="band-line warning">
+							skipped {reindexJob.skipped_sources.length} unreadable {reindexJob.skipped_sources.length === 1 ? 'source' : 'sources'}: {reindexJob.skipped_sources.join(', ')}
+						</p>
+					{/if}
+					{#if reindexJob.update_notice}
+						<p class="band-line notice-update">{reindexJob.update_notice}</p>
+					{/if}
 				{:else if reindexPhase === 'failed' && reindexJob}
 					<p class="band-line failure">rebuild failed: {reindexJob.error ?? 'unknown error'}; the current index is untouched. Fix or remove the named sources, then rebuild again.</p>
+					{#if reindexJob.update_notice}
+						<p class="band-line notice-update">{reindexJob.update_notice}</p>
+					{/if}
 				{/if}
 				<div class="confirm-actions">
 					<button type="button" class="confirm-stop" onclick={closeProgress}>
@@ -2560,37 +2550,30 @@
 			</div>
 		{/if}
 
-{#snippet srcpath(s, breakable)}
+{#snippet srcpath(s)}
 	<!-- a source path wraps at its OWN seams — a break
 	     opportunity after every / and nowhere else, so a long path
 	     folds "SOLPS-ITER/doc/ CPP_2006.pdf", never "Report.p/df".
 	     Text nodes + <wbr>, never innerHTML (the v1 excerpt
-	     discipline); `breakable` false renders the plain string —
-	     the static face's runtime rendering is frozen, the wbr ride
-	     is api-gated like every display change. The CSS half
+	     discipline). The CSS half
 	     (.source below) swaps word-break: break-all for
 	     overflow-wrap: break-word, so an unbreakable single segment
 	     longer than the column still wraps as the last resort
 	     instead of forcing horizontal scroll. -->
-	{#if breakable}
-		{@const parts = String(s).split('/')}
-		{#each parts as seg, i}{seg}{#if i < parts.length - 1}/<wbr />{/if}{/each}
-	{:else}
-		{s}
-	{/if}
+	{@const parts = String(s).split('/')}
+	{#each parts as seg, i}{seg}{#if i < parts.length - 1}/<wbr />{/if}{/each}
 {/snippet}
 {#snippet row(r, i)}
-	<!-- the same-source fold context — null in static mode,
-	     where every row names its source exactly as the frozen face
-	     always did -->
-	{@const ru = CITATION_VIEW === 'inline' ? srcRun(i) : null}
-	<!-- the page rides the PATH row in api mode ("path · p. 48")
-	     — one meta line saved per hit.  It follows the source's own
-	     visibility: a folded run's continuation rows omit the path, so
-	     they omit the page too (the pane carries full provenance).
-	     Static mode keeps the page on its own line, exactly as the
-	     frozen face always rendered it. -->
-	{@const pg = URL_STATE && r.page && !(ru && ru.n >= 3 && !ru.first) ? r.page : ''}
+	<!-- the same-source fold context: whether this row opens a
+	     run of three or more hits from one source, and how long
+	     the run is -->
+	{@const ru = srcRun(i)}
+	<!-- the page rides the PATH row ("path · p. 48"): one meta
+	     line saved per hit.  It follows the source's own
+	     visibility: a folded run's continuation rows omit the path,
+	     so they omit the page too (the pane carries full
+	     provenance). -->
+	{@const pg = r.page && !(ru && ru.n >= 3 && !ru.first) ? r.page : ''}
 	<span class="rowhead">
 		{#each r.clusters as c (c)}
 			<span class="badge" data-cluster={c}>{c}</span>
@@ -2619,26 +2602,25 @@
 		     a ×n count; the rest omit it (the pane still shows every
 		     chunk's full provenance). : a row's source renders
 		     as an ANCHOR into its public GitHub repo iff the data
-		     module computed one (api mode; the synthetic b2mn.dat
-		     source and the whole static face keep the plain span).
+		     module computed one (the synthetic b2mn.dat
+		     source keeps the plain span).
 		     The two variants are guard-pairs ({#if}/{#if !}), not
 		     if/else — the fold's structure stays flat for the
 		     contract test's structural split -->
 		{#if ru && ru.n >= 3}
 			{#if ru.first}
-				{#if r.sourceUrl}<a class="source" href={pageUrl(r.source) ?? r.sourceUrl.url} target="_blank" rel="noreferrer noopener" title={pageUrl(r.source) ? 'The rendered tutorial page — always the latest version' : srcTip(r.sourceUrl)}>{@render srcpath(dispSource(r.source) || r.chunkId, URL_STATE)}</a>{/if}
-				{#if !r.sourceUrl}<span class="source">{@render srcpath(r.source || r.chunkId, URL_STATE)}</span>{/if}
+				{#if r.sourceUrl}<a class="source" href={pageUrl(r.source) ?? r.sourceUrl.url} target="_blank" rel="noreferrer noopener" title={pageUrl(r.source) ? 'The rendered tutorial page: always the latest version' : srcTip(r.sourceUrl)}>{@render srcpath(dispSource(r.source) || r.chunkId)}</a>{/if}
+				{#if !r.sourceUrl}<span class="source">{@render srcpath(r.source || r.chunkId)}</span>{/if}
 				<span class="srun" title={`${ru.n} consecutive hits from this source: the ${ru.n - 1} rows below omit the repeated path`}>×{ru.n}</span>
 				{#if pg}<span class="pgsep" aria-hidden="true">·</span><span class="page">{pg}</span>{/if}
 			{/if}
 		{:else}
-			{#if r.sourceUrl}<a class="source" href={pageUrl(r.source) ?? r.sourceUrl.url} target="_blank" rel="noreferrer noopener" title={pageUrl(r.source) ? 'The rendered tutorial page — always the latest version' : srcTip(r.sourceUrl)}>{@render srcpath(dispSource(r.source) || r.chunkId, URL_STATE)}</a>{/if}
-			{#if !r.sourceUrl}<span class="source">{@render srcpath(r.source || r.chunkId, URL_STATE)}</span>{/if}
+			{#if r.sourceUrl}<a class="source" href={pageUrl(r.source) ?? r.sourceUrl.url} target="_blank" rel="noreferrer noopener" title={pageUrl(r.source) ? 'The rendered tutorial page: always the latest version' : srcTip(r.sourceUrl)}>{@render srcpath(dispSource(r.source) || r.chunkId)}</a>{/if}
+			{#if !r.sourceUrl}<span class="source">{@render srcpath(r.source || r.chunkId)}</span>{/if}
 			{#if pg}<span class="pgsep" aria-hidden="true">·</span><span class="page">{pg}</span>{/if}
 		{/if}
 	</span>
 	{#if r.section}<span class="section">{r.section}</span>{/if}
-	{#if !URL_STATE}<span class="page">{r.page}</span>{/if}
 	<!-- excerpt HTML is built inside $lib/data.js: highlights arrive
 	     as <mark> markup from the data module — never raw corpus
 	     markup -->
@@ -2758,7 +2740,7 @@
 	}
 	/* the placeholder reads as a GHOST, not as typed text —
 	   --text mixed ~50% toward the surface (both themes land ≈3:1,
-	   recorded in tests/test_polish_us021.py — placeholder, not body
+	   a placeholder contrast, not body
 	   text; typed --text sits at full AA above it).  Same mix for the
 	   palette input, which floats on the same --surface. */
 	input[type='search']::placeholder {
@@ -2826,7 +2808,7 @@
 		box-shadow: none;
 	}
 	/* scoped to the search submit — a bare `button` selector would also
-	   restyle the api-mode .hit cards (height-locked, ink fill on
+	   restyle the .hit cards (height-locked, ink fill on
 	   hover); caught during panel verification.
 	   Fill/ink come from the themed --button-* pair): light
 	   keeps the ink CTA, dark flips to paper-on-navy so the control
@@ -3082,7 +3064,7 @@
 	}
 
 	/* -------------------------------------------- cluster palette
-	   Owner-directed 2026-09-27: pills + badges, curated twelve.  The
+	   Pills + badges, a curated twelve.  The
 	   mapping block sets per-cluster custom props from tokens.css;
 	   every rule below consumes them WITH a pre-030 fallback, so an
 	   unknown cluster (a rebuilt corpus growing a new one) renders
@@ -3091,9 +3073,9 @@
 	   a faint tint on hover, the cluster's own fill when active.
 	   On the active fill the dot is same-colored — absorbed by
 	   construction, no extra rule.  Amber's meaning SHARPENS per the
-	   ruling: matches + the all pill. Badges adopt the hue in
-	   API MODE ONLY ([data-api]) — the static face keeps its frozen
-	   amber.  Values are COMPUTED (tests/test_clusterpalette_us030.py),
+	   rule: matches + the all pill. Badges adopt the hue in
+	   the page served with the service ([data-api]).
+	   Values are COMPUTED,
 	   never eyeballed. */
 	[data-cluster='docs'] { --cc: var(--cluster-docs); --cc-on: var(--cluster-docs-on); }
 	[data-cluster='solps_docs'] { --cc: var(--cluster-solps_docs); --cc-on: var(--cluster-solps_docs-on); }
@@ -3131,7 +3113,7 @@
 		color: var(--cc-on, var(--ink));
 		font-weight: 600;
 	}
-	/* api mode only — the static face's badges stay amber (frozen) */
+	/* the badges of the page served with the service */
 	[data-api] .badge[data-cluster] {
 		background: var(--cc, var(--plasma));
 		color: var(--cc-on, var(--ink));
@@ -3264,7 +3246,7 @@
 	/* three row states, three signals, one owner each:
 	   the open row anchors the pane (plasma bar + wash, 
 	   semantics unchanged); the keyboard selection is STRUCTURAL
-	   (ink frame + inset top rule — an owner ruling, no tint, no
+	   (ink frame + inset top rule, no tint, no
 	   amber: amber stays with matches and the active filter); hover
 	   lifts (shadow, no bar — see .hit:hover below).  The two rules
 	   write DISJOINT longhands on purpose: open owns the left slot,
@@ -3312,7 +3294,7 @@
 	/* ------------------------------------------------- workbench split */
 
 	/* the page widens into the workbench the moment the split opens;
-	   static mode (no pane, ever) keeps the 52rem reading column */
+	   at rest it keeps the 52rem reading column */
 	main.wide {
 		max-width: 76rem;
 	}
@@ -3500,14 +3482,14 @@
 		background: var(--surface);
 		font: inherit;
 		cursor: pointer;
-		/* the api row's stretched primary action (a.hit-open)
+		/* the row's stretched primary action (a.hit-open)
 		   is positioned against this box; position: relative on an
 		   otherwise-static card is a no-op visually */
 		position: relative;
 		transition: border-color 0.15s ease, box-shadow 0.15s ease,
 			transform 0.15s ease;
 	}
-	/* the stretched link — the api row's whole-card primary
+	/* the stretched link: the row's whole-card primary
 	   action.  It carries no content (the card beneath it is the
 	   content); its accessible name comes from aria-label, its focus
 	   ring from the global :focus-visible, its hover lift from
@@ -3519,18 +3501,15 @@
 		inset: 0;
 		border-radius: var(--r-3);
 	}
-	/* regression fix (2026-09-26): the api row became a DIV
-	   (the stretched a.hit-open pattern above) — BUTTONS get
-	   border-box from the UA stylesheet, divs and li do not, so
-	   width:100% + 2rem padding + 4px border painted ~36px past the
-	   grid column and the cards slid under the citation pane in
-	   split (measured live: card right 828 vs pane left 821).
-	   Scoped BY TAG so the static face is untouched: div.hit = the
-	   api real rows, main.wide li.hit = the api skeletons (main.wide
-	   rides splitOn — running, searched, cite or specimen — which
-	   static never satisfies); the frozen static a.hit keeps its
-	   content-box geometry, where the same paint bled into empty
-	   margin and no neighbor ever sat. */
+	/* regression fix (2026-09-26): a row is a DIV (the stretched
+	   a.hit-open pattern above) and BUTTONS get border-box from the
+	   UA stylesheet, divs and li do not, so width:100% + 2rem
+	   padding + 4px border painted ~36px past the grid column and
+	   the cards slid under the citation pane in split (measured
+	   live: card right 828 vs pane left 821).  Scoped BY TAG:
+	   div.hit = the real rows, main.wide li.hit = the skeletons
+	   (main.wide rides splitOn: running, searched, cite or
+	   specimen). */
 	div.hit,
 	main.wide li.hit {
 		box-sizing: border-box;
@@ -3563,7 +3542,7 @@
 	/* the contents-row badge — a DATA label, not a state, so
 	   it takes the quiet machine-chip family (the palette .ck look:
 	   --text-2 on --surface, hairline border) and never amber — amber
-	   stays with matches and the active filter (the ruling) */
+	   stays with matches and the active filter */
 	.tocbadge {
 		font-family: var(--font-mono);
 		font-size: 0.62rem;
@@ -3739,14 +3718,14 @@
 	white-space: nowrap;
 }
 .cr-chip.carried {
-	/* owner ruling 2026-11-01: carried reads AMBER — the middle rung
+	/* carried reads AMBER: the middle rung
 	   of the epistemic ladder (current = verified fresh, carried =
 	   live but unverifiable, drifted = action needed).  The amber
 	   wash + ink-grade text pair (mark-bg/mark-text) brings
 	   theme-correct contrast in both light and dark; the dashed
-	   edge stays as the second signal.  Amber was reserved for
-	   matches — this ruling extends the family to the staleness
-	   chips (a different component; they never share a screen) */
+	   edge stays as the second signal.  Amber elsewhere marks
+	   matches; the staleness chips are a different component
+	   (they never share a screen) */
 	border-style: dashed;
 	border-color: var(--mark-text);
 	background: var(--mark-bg);
@@ -3755,6 +3734,25 @@
 .cr-chip.drifted {
 	border-color: var(--danger);
 	color: var(--danger);
+}
+.cr-chip.absent {
+	border-style: dashed;
+	border-color: var(--stale);
+	color: var(--text-2);
+	opacity: 0.85;
+}
+.absent-note {
+	margin: 0.45rem 0 0.65rem;
+	font-size: 0.85rem;
+	color: var(--text-2);
+}
+.band-line.warning {
+	margin-top: 0.3rem;
+	color: var(--mark-text);
+}
+.band-line.notice-update {
+	margin-top: 0.3rem;
+	color: var(--text);
 }
 /* the freshness band — under the head, above the rows; one quiet
    strip that explains its own state, and the ONLY home of the
@@ -3845,7 +3843,7 @@
 	border-radius: var(--r-3); /* matches the dialog card it covers */
 }
 .confirm-card {
-	/* vertically CENTERED over the modal (owner ruling: bottom-
+	/* vertically CENTERED over the modal (bottom-
 	   anchoring read as strange) — full-width minus the modal's
 	   gutters, capped so a long fact list scrolls inside the card */
 	position: absolute;
@@ -3933,7 +3931,7 @@
 /* the frame's own per-line spans (.fl, keyed per index in the
    template) need no styling, they inherit the pre and update in
    place; the modal's elapsed is the frame's own global line — no
-   title-side clock (removed as redundant, owner 2026-11-11; the
+   title-side clock (removed as redundant; the
    client-side ticker serves the closed chip only) */
 .confirm-go {
 	padding: 0.34rem 0.9rem;
@@ -3988,9 +3986,9 @@
 		color: var(--text);
 		overflow-wrap: break-word;
 	}
-	/* the source path as a LINK (api mode, iff the data
-	   module computed a URL — the synthetic b2mn.dat source and the
-	   whole static face keep the plain span above).  The path keeps
+	/* the source path as a LINK (iff the data module computed a
+	   URL; the synthetic b2mn.dat source keeps the plain span
+	   above).  The path keeps
 	   its data styling; the hairline underline is the affordance, so
 	   a folded run of paths never reads as underlined prose.  Hover
 	   firms to the app's link accent (NOT amber — that stays with
@@ -4015,11 +4013,8 @@
 		font-size: 0.95rem;
 		color: var(--text-2);
 	}
-	/* api mode rides the page INLINE on the rowhead (after a
-	   · separator); static keeps it as the card's own meta line — the
-	   rule serves both, nowrap so the inline ride never folds "p. 48"
-	   mid-value (a static own-line span never needed it, never misses
-	   it) */
+	/* the page rides the rowhead INLINE (after a · separator);
+	   nowrap so the ride never folds "p. 48" mid-value */
 	.page {
 		font-family: var(--font-mono);
 		font-size: 0.74rem;
@@ -4247,8 +4242,8 @@
 	   fill lengths compare across chips at a glance (the ×n digit
 	   verifies what the bar scans).  Fill --accent (this panel's own
 	   rail color, ≥3:1 on the --surface-2 track in both themes —
-	   computed in tests/test_polish_us021.py; amber stays exclusive to
-	   matches and the active filter, the ruling). */
+	   computed, never eyeballed; amber stays exclusive to
+	   matches and the active filter). */
 	.fbar {
 		align-self: center;
 		width: 2.4rem;
@@ -4508,69 +4503,6 @@
 		padding: 0.1rem 0.4rem;
 	}
 
-	/* -------------------------------------------- catalog cross-ref) */
-	/* Muted by the 2026-09-26 design-audit ruling: BELOW the citation
-	   body, separated by a hairline — never a card (the why-panel owns
-	   that register), quiet enough to read as a footnote to the
-	   citation.  Zero states are one honest line each, no curated
-	   examples.  All colors ride existing tokens (text/text-2/line), so
-	   both themes inherit their AA pairs unchanged. */
-	.xruns {
-		margin: 0.9rem 0 0;
-		padding-top: 0.7rem;
-		border-top: 1px solid var(--line);
-	}
-	.xruns p {
-		margin: 0;
-	}
-	.xruns-head {
-		font-family: var(--font-mono);
-		font-size: 0.7rem;
-		font-weight: 600;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--text-2);
-	}
-	/* two lines per run: the variant alone (it can be long — it wraps
-	   anywhere rather than pushing the value off the pane), then family
-	   left + value right, so values column-align to scan */
-	.xruns-list {
-		margin: 0.55rem 0 0;
-		padding: 0;
-		list-style: none;
-		display: grid;
-		gap: 0.45rem;
-	}
-	.xruns-list li {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		gap: 0.1rem 0.7rem;
-		font-family: var(--font-mono);
-		font-size: 0.76rem;
-	}
-	.xr-variant {
-		grid-column: 1 / -1;
-		grid-row: 1;
-		color: var(--text);
-		overflow-wrap: anywhere;
-	}
-	.xr-family {
-		grid-column: 1;
-		grid-row: 2;
-		color: var(--text-2);
-		font-size: 0.68rem;
-	}
-	.xr-value {
-		grid-column: 2;
-		grid-row: 2;
-		color: var(--text);
-	}
-	.xruns-note {
-		margin: 0.55rem 0 0;
-		font-size: 0.74rem;
-		color: var(--text-2);
-	}
-
 	/* ---------------------------------------------------------- notice */
 
 	.notice {
@@ -4683,8 +4615,8 @@
 	}
 	#cmdk-list li[data-selected] {
 		/* the wash reads now — 20% plasma over surface, up from
-		   the invisible 8%.  COMPUTED (tests/test_palette_us018.py
-		   re-derives these from the CSS): vs the unselected row, light
+		   the invisible 8%.  COMPUTED, re-derived from the CSS:
+		   vs the unselected row, light
 		   1.117:1 / dark 1.424:1 (was 1.042/1.145); against the 46%
 		   veiled page behind, dark 2.80:1 (the row jumps forward off
 		   the veil); label text on the fill 13.8:1 / 5.4:1, AA held. */

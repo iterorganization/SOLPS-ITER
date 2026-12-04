@@ -39,9 +39,9 @@ DECK = "*endphy\n'b2eirene'   '.true.'\n'b2ntde' '1.0'\n"
 # ---------------------------------------------------------------- writers
 
 def _write_b2time(path: Path) -> None:
-    """A tiny valid b2time.nc through the vendored writer: one time
+    """A tiny valid b2time.nc through the scipy writer: one time
     base (timesa, strictly increasing) and one settled monitor."""
-    from solps_reader._vendor.pupynere import NetCDFFile
+    from scipy.io import netcdf_file as NetCDFFile
     nc = NetCDFFile(str(path), "w")
     nc.createDimension("time", None)
     t = nc.createVariable("timesa", "d", ("time",))
@@ -102,7 +102,7 @@ def _share_out(home: Path) -> Path:
 def _build(checkout_factory, tmp_path: Path, monkeypatch, capfd,
            make_run) -> tuple[int, str, Path]:
     """One build over a one-run family the caller shapes; returns the
-    exit code, the captured output, and the seat."""
+    exit code, the captured output, and the out tree."""
     monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
     monkeypatch.chdir(tmp_path)
@@ -126,14 +126,14 @@ def test_a_complete_run_builds_every_surface(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """The control leg: nothing missing, the switch set and the
     convergence verdict both exist."""
-    rc, out, seat = _build(checkout_factory, tmp_path, monkeypatch,
+    rc, out, out_tree = _build(checkout_factory, tmp_path, monkeypatch,
                            capfd, _write_complete_run)
     assert rc == 0
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     run = index["runs"][0]
     assert run["name"] == "markers/FAM1/run1"
     assert run["verdict"] is not None
-    ss = json.loads((seat / "switchsets.json").read_text(encoding="utf-8"))
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
     assert ss["runs"]["markers/FAM1/run1"]["switches"] == {
         "b2eirene": {"value": ".true.", "source_file": "run",
                      "vs_default": "unknown_to_inventory"},
@@ -153,12 +153,12 @@ def test_each_optional_file_may_be_missing(
         run = _write_complete_run(family)
         (run / missing).unlink()
 
-    rc, out, seat = _build(checkout_factory, tmp_path, monkeypatch,
+    rc, out, out_tree = _build(checkout_factory, tmp_path, monkeypatch,
                            capfd, make_run)
     assert rc == 0, out
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     assert [r["name"] for r in index["runs"]] == ["markers/FAM1/run1"]
-    run_pg = (seat / "site" / "markers" / "FAM1" / "run1" / "index.html"
+    run_pg = (out_tree / "site" / "markers" / "FAM1" / "run1" / "index.html"
               ).read_text(encoding="utf-8")
 
     if missing == "b2time.nc":
@@ -169,7 +169,7 @@ def test_each_optional_file_may_be_missing(
                 "directory") in run_pg
     elif missing == "b2mn.dat":
         assert "warning: markers/FAM1/run1: no effective b2mn.dat" in out
-        ss = json.loads((seat / "switchsets.json")
+        ss = json.loads((out_tree / "switchsets.json")
                         .read_text(encoding="utf-8"))
         assert ss["runs"] == {}
         assert "no effective b2mn.dat" in \
@@ -178,7 +178,7 @@ def test_each_optional_file_may_be_missing(
     else:
         # fort.44 / b2fstate: the build finishes and the run keeps its
         # page; their surfaces state the absence in their own words
-        assert (seat / "site" / "markers" / "FAM1" / "run1"
+        assert (out_tree / "site" / "markers" / "FAM1" / "run1"
                 / "index.html").is_file()
 
 
@@ -192,23 +192,103 @@ def test_a_sparse_run_catalogs_with_every_absence_named(
         run.mkdir(parents=True)
         (run / "fort.44").write_text(FT44_HEADER, encoding="ascii")
 
-    rc, out, seat = _build(checkout_factory, tmp_path, monkeypatch,
+    rc, out, out_tree = _build(checkout_factory, tmp_path, monkeypatch,
                            capfd, make_run)
     assert rc == 0, out
     assert "warning: markers/FAM1/run1: no b2time.nc" in out
     assert "warning: markers/FAM1/run1: no effective b2mn.dat" in out
 
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     assert [r["name"] for r in index["runs"]] == ["markers/FAM1/run1"]
     assert index["runs"][0]["verdict"] is None
 
-    ss = json.loads((seat / "switchsets.json").read_text(encoding="utf-8"))
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
     assert ss["runs"] == {}
     assert "no effective b2mn.dat" in \
         ss["absent"]["markers/FAM1/run1"]
     assert ss["counts"]["absent_runs"] == 1
 
-    run_pg = (seat / "site" / "markers" / "FAM1" / "run1" / "index.html"
+    run_pg = (out_tree / "site" / "markers" / "FAM1" / "run1" / "index.html"
               ).read_text(encoding="utf-8")
     assert "Not assessed: b2time.nc not present" in run_pg
     assert "Not assessed: no effective b2mn.dat" in run_pg
+
+
+def test_single_run_group_refused_cleanly_before_builders(
+        checkout_factory, tmp_path: Path, monkeypatch, capsys) -> None:
+    """A single-run folder added as a group is refused in one line naming
+    the group and catalog remove before any builder runs, while a valid
+    two-level group with one run under a family builds cleanly."""
+    from solps_reader import catalog_sources, cli
+
+    root = checkout_factory()
+    monkeypatch.setenv("SOLPS_REPOS_ROOT", str(root))
+    home = tmp_path / "cat_home"
+    catalog_sources.set_catalog_root(home)
+    monkeypatch.setattr(cli, "_catalog_tree", lambda *a, **kw: CATALOG)
+    try:
+        single = tmp_path / "single_run"
+        single.mkdir()
+        (single / "fort.44").write_text(FT44_HEADER, encoding="ascii")
+
+        assert cli.main(["catalog", "add", str(single), "--label", "badgroup"]) == 0
+        capsys.readouterr()
+
+        rc = cli.main(["catalog", "build", "--no-examples"])
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert "Traceback" not in captured.err
+        assert "badgroup" in captured.err
+        assert "folder is itself a single run" in captured.err
+        assert "catalog remove badgroup" in captured.err
+
+        # Valid two-level neighbour: one run under a family builds cleanly.
+        assert cli.main(["catalog", "remove", "badgroup"]) == 0
+        two_level = tmp_path / "valid_group"
+        run1 = two_level / "FAM1" / "run1"
+        run1.mkdir(parents=True)
+        (run1 / "fort.44").write_text(FT44_HEADER, encoding="ascii")
+        assert cli.main(["catalog", "add", str(two_level), "--label", "good"]) == 0
+        capsys.readouterr()
+        assert cli.main(["catalog", "build", "--no-examples"]) == 0
+    finally:
+        catalog_sources.set_catalog_root(None)
+
+
+def test_build_diff_decks_catches_build_refusal_and_runs_error(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    """Calling build_diff_decks.main directly turns BuildRefusal and
+    RunsError into one clean error line and exit 2."""
+    import importlib.util
+    import sys
+
+    if str(CATALOG) not in sys.path:
+        sys.path.insert(0, str(CATALOG))
+    spec = importlib.util.spec_from_file_location(
+        "build_diff_decks_test_mod", CATALOG / "build_diff_decks.py")
+    assert spec and spec.loader
+    bdd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bdd)
+
+    single = tmp_path / "single_run"
+    single.mkdir()
+    (single / "b2fstate").write_text("placeholder", encoding="ascii")
+    rc1 = bdd.main(["--no-examples", "--runs", str(single),
+                    "--out", str(tmp_path / "out1")])
+    err1 = capsys.readouterr().err
+    assert rc1 == 2
+    assert "error:" in err1 and "folder is itself a single run" in err1
+
+    missing_src = tmp_path / "missing_sources.json"
+    missing_src.write_text(
+        json.dumps({"schema": 1,
+                    "groups": [{"label": "gone",
+                                "path": str(tmp_path / "does_not_exist")}],
+                    "comparisons": []}),
+        encoding="utf-8",
+    )
+    rc2 = bdd.main(["--no-examples", "--sources", str(missing_src),
+                    "--out", str(tmp_path / "out2")])
+    err2 = capsys.readouterr().err
+    assert rc2 == 2
+    assert "error:" in err2 and "no catalogable group" in err2

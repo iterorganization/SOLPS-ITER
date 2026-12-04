@@ -1,6 +1,6 @@
-"""FastAPI service over the chunk store) — the Group C face.
+"""FastAPI service over the chunk store.
 
-Structure ≠ deployment (owner decision 2026-09-23): the chunk store +
+Structure ≠ deployment: the chunk store +
 ``askthedocs.api`` are the persistence and domain layers; this module is a
 thin HTTP wrapper over them.  Every route maps to exactly one library
 call and adds only HTTP concerns — request validation, status codes,
@@ -8,22 +8,24 @@ JSON serialization.  Zero domain logic lives here, so search ranking,
 provenance and staleness can never disagree between the CLI, the MCP
 tools, the web index and this service: they are the same code.
 
-Routes (OpenAPI auto-generated at /openapi.json, docs at /docs):
+Routes (machine-readable OpenAPI route list at /openapi.json):
 
 - ``GET /search?q=&limit=&cluster=``  → :func:`askthedocs.api.search`
 - ``GET /chunk/{chunk_id}``           → :func:`askthedocs.api.get`
 - ``GET /status`` → staleness
   (:mod:`askthedocs.state` — re-hashes the corpus, ~1 s on the real
   1,954-source input set; content hashes, never mtimes)
-- ``GET /switchruns/{name}`` → the catalog join
-  (:mod:`askthedocs.switchruns` — reads the sibling catalog's
-  ``out/switchsets.json`` artifact at REQUEST time; the askthedocs build
-  never touches ../catalog, so the store stays catalog-free and both
-  repos keep building independently)
 
 Status-code contract (mirrors the CLI's exit codes 0/1/2):
 
 - 200 OK — success; /status additionally reports ``"current"``
+- 401 Unauthorized. The request proved nothing: no ign of this
+  service in the ``X-Askthedocs-Ign`` header and no cookie of this
+  service. Every route that carries index content or state answers
+  this before any other work (see :mod:`askthedocs.runtime`)
+- 403 Forbidden. POST /reindex came with the session cookie but
+  without the page key header (a request from another page on the
+  same computer)
 - 404 Not Found — chunk ID unknown to the store
 - 409 Conflict — /status found drift (the cron/hook gate: with
   ``curl --fail`` this exits nonzero exactly like ``askthedocs status``
@@ -31,11 +33,11 @@ Status-code contract (mirrors the CLI's exit codes 0/1/2):
 - 422 Unprocessable — request validation (empty q, limit out of range)
 - 400 Bad Request — query invalid even in the quoted-fallback FTS5
   form, or empty after whitespace strip (library ``ValueError``)
-- 503 Service Unavailable — the chunk store does not exist / carries
-  no build manifest (run ``askthedocs setup`` first); ALSO /status in the
-  docker profile), where the reference repos are deliberately
-  not mounted (they are host-side build inputs) — without repos the
-  re-hash would see an empty corpus and lie "everything removed", so
+- 503 Service Unavailable: the chunk store does not exist or carries
+  no build manifest (run ``askthedocs setup`` first); also /status in the
+  docker profile, where the reference repos are deliberately not
+  mounted (they are host-side build inputs), so without repos the
+  re-hash would see an empty corpus and lie "everything removed", and
   the route refuses with a pointer to host-side ``askthedocs status``;
   and /status WHILE A REBUILD JOB RUNS (the rebuild itself runs as a
   dedicated CHILD PROCESS, but the hash stays this process's work:
@@ -44,44 +46,79 @@ Status-code contract (mirrors the CLI's exit codes 0/1/2):
   check is then answered from the job's own result, never a re-hash
   racing the boundary)
 
-Run (see README §service)::
+Run (the README's Web section describes the first)::
 
-    .venv/bin/python -m askthedocs.service            # 127.0.0.1:8000
-    .venv/bin/uvicorn askthedocs.service:app          # same, uvicorn-native
+    .venv/bin/askthedocs open                # starts the service when none runs, then opens the page
+    .venv/bin/python -m askthedocs.service   # the same service, started by hand in a terminal
 
-``ASKTHEDOCS_DB`` points the uvicorn route at another store; the database
+The service listens on 127.0.0.1, on port 18400 or the next free one.
+It writes one record per user (``runtime.json`` in the askthedocs data
+folder), which the ``open`` and ``stop`` commands read. Every route that
+carries index content or state answers only a request that proves
+itself with the ign of this run: a script sends the ign in the
+``X-Askthedocs-Ign`` header, and the browser carries the cookie the
+service sets after ``open`` opened the page with the ign. The page
+files stay open. See :mod:`askthedocs.runtime`.
+
+``ASKTHEDOCS_DB`` points the service at another store; the database
 is only ever opened read-only (never-writer doctrine, ``askthedocs.search``).
 
-**Serving the api-mode web build)**: ``--static DIR`` (or the
+**Serving the web build**: ``--static DIR`` (or the
 ``ASKTHEDOCS_STATIC`` env) mounts a built web client at ``/`` AFTER the
 API routes, so ``npm run build:api`` output and the API answer from
-one origin (the api-mode client's same-origin fetch contract — no
+one origin (the client's same-origin fetch contract: no
 CORS, no second server).  Unset by default: the plain service exposes
-only the three API routes, and mounts never appear in /openapi.json.
+only the API routes, and mounts never appear in /openapi.json.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
+import hmac
 import json
 import logging
 import os
 from askthedocs._sqlite import sqlite3
+import importlib.util
+import re
+import socket
 import subprocess
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlencode
 
-from fastapi import (FastAPI, HTTPException, Path as PathParam, Query,
-                     Request)
+# the extras split: with the [web] extra absent, refuse with the
+# named remedy instead of a traceback
+try:
+    _web_stack = (importlib.util.find_spec("fastapi") is not None
+                  and importlib.util.find_spec("uvicorn") is not None)
+except (ImportError, ValueError):
+    _web_stack = False
+if not _web_stack:
+    from askthedocs import floor
+    pip = floor.pip_of_this_install()
+    sys.stderr.write(
+        "askthedocs service: the web service is the optional [web] "
+        f"extra. Install with {pip} install "
+        f"'tools/askthedocs[web]' from the clone root, or "
+        f"{pip} install './askthedocs[web]' from tools/\n")
+    raise SystemExit(2)
+
+from fastapi import (APIRouter, Depends, FastAPI, HTTPException,
+                     Path as PathParam, Query, Request)
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import (FileResponse, JSONResponse,
+                               RedirectResponse, StreamingResponse)
 from pydantic import BaseModel, Field
+from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
-from askthedocs import (__version__, api, floor, locate, state, \
-                     switchruns, verdicts)
+from askthedocs import (__version__, api, floor, locate, runtime, \
+                     state, verdicts)
 from askthedocs.reindexjob import write_json_atomic
 from askthedocs.search import connect as _connect_ro
 
@@ -103,6 +140,8 @@ def _repos_now(application: FastAPI) -> dict[str, Path] | None:
         # the recorded root is read from the index home (it moved with
         # the index when the home is redirected)
         report = floor.check_floor(share=locate.index_home())
+    except floor.UnreadablePathError:
+        raise
     except floor.FloorError:
         return None
     repos = {floor.ITER_REPO: report.iter_path}
@@ -114,9 +153,15 @@ def _repos_now(application: FastAPI) -> dict[str, Path] | None:
 def _require_repos(application: FastAPI) -> dict[str, Path]:
     """The corpus universe, or the named 503 when this service cannot
     see one ('is the index stale?' always has an answer)."""
-    repos_now = _repos_now(application)
+    try:
+        repos_now = _repos_now(application)
+    except floor.UnreadablePathError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     if repos_now is None:
-        recorded = floor.recorded_root(share=locate.index_home())
+        try:
+            recorded = floor.recorded_root(share=locate.index_home())
+        except floor.UnreadablePathError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         where = (f", the root setup recorded ({recorded}) is not "
                  "there anymore" if recorded is not None else "")
         raise HTTPException(
@@ -130,12 +175,12 @@ def _require_repos(application: FastAPI) -> dict[str, Path]:
                    "and restart the service")
     return repos_now
 
-# hard ceiling for ?limit= — the largest golden-query recall set
-# measured on the real store is 4,139 chunks report)
+# hard ceiling for ?limit=: the largest golden-query recall set
+# measured on the real store is 4,139 chunks
 MAX_LIMIT = 10_000
 
-# env var the uvicorn route (``askthedocs.service:app``) reads for a
-# non-default store; ``python -m askthedocs.service`` takes --db instead
+# env var the service reads for a non-default store when no --db is
+# given; --db names one file directly and wins
 DB_ENV = locate.DB_ENV  # single source of truth; the ladder honors it verbatim
 
 _log = logging.getLogger("askthedocs.service")
@@ -155,10 +200,6 @@ def _require_db(application: FastAPI) -> Path:
 # flag); absent = API routes only
 STATIC_ENV = "ASKTHEDOCS_STATIC"
 
-# env var the uvicorn route reads for a non-default catalog
-#``switchsets.json`` artifact (join input)
-SWITCHSETS_ENV = "ASKTHEDOCS_SWITCHSETS"
-
 
 # ------------------------------------------------------------- schemas
 # Presentation models only: they shape OpenAPI/JSON, while every value
@@ -173,9 +214,8 @@ class MatchedTermOut(BaseModel):
                     "token equality)")
     n: int = Field(
         description="occurrence count in the FULL chunk text: term "
-                    "presence + frequency, NOT a per-term bm25 "
-                    "decomposition (honesty rule, §Service "
-                    "tier)")
+                    "presence and frequency, never a per-term bm25 "
+                    "decomposition")
 
 
 class SearchHitOut(BaseModel):
@@ -186,7 +226,7 @@ class SearchHitOut(BaseModel):
     source: str = Field(description="repo-relative source path: the citation")
     cluster: str = Field(
         description="cluster label, doc vs code: eirene_manual, …, "
-                    "source_switch, fortran_source)")
+                    "source_switch, fortran_source")
     section: str | None = Field(
         description="manual section / LOG date (YYYY.MM.dd) / Fortran unit")
     page: int | None = Field(description="1-based page for PDF chunks, else null")
@@ -198,7 +238,7 @@ class SearchHitOut(BaseModel):
                     "never a per-term score breakdown")
     score: float = Field(
         description="FTS5 bm25 as returned, no invented precision; "
-                    "identical to rank (the v1 field name, kept); the "
+                    "identical to rank; the "
                     "why-this-result panel's score")
     phrase_hit: bool = Field(
         description="implicit phrase tier marker: true exactly when "
@@ -212,7 +252,7 @@ class SearchHitOut(BaseModel):
         default=False,
         description="identity tier marker: true exactly when this "
                     "chunk's citation name (section) EQUALS q: trimmed, "
-                    "case-insensitive, the ruled exact-key semantics. "
+                    "case-insensitive, by the exact-key rule. "
                     "Identity hits rank FIRST (above the phrase tier); "
                     "membership, totals and facets never change: the "
                     "tier reorders hits q already returned")
@@ -227,7 +267,7 @@ class SearchHitOut(BaseModel):
 
 
 class FacetOut(BaseModel):
-    """One cluster chip: label + live match count)."""
+    """One cluster chip: label + live match count."""
 
     cluster: str = Field(
         description="cluster label, e.g. eirene_manual, source_switch, "
@@ -251,7 +291,7 @@ class CompletionOut(BaseModel):
                     "cluster filter and plural widening included")
     adjacent: int = Field(
         default=0,
-        description=": of count, how many hits carry the full term "
+        description="Of count, how many hits carry the full term "
                     "sequence side-by-side in typed order (the "
                     "phrase tier): these words are offered first")
 
@@ -275,7 +315,7 @@ class SearchOut(BaseModel):
     total: int = Field(description="every matching chunk; hits may truncate")
     completions_total: int = Field(
         default=0,
-        description=": size of the type-ahead completion tier: 0 on "
+        description="Size of the type-ahead completion tier: 0 on "
                     "committed searches and whenever the guard or query "
                     "shape suppresses it")
     facets: list[FacetOut] = Field(
@@ -287,21 +327,21 @@ class SearchOut(BaseModel):
         description="distinct hit sources, best-rank order")
     did_you_mean: str | None = Field(
         default=None,
-        description="+ : the first recovery word on the zero-hit "
+        description="The first recovery word on the zero-hit "
                     "boundary (a plain query matching nothing): the "
                     "side-by-side leader when one exists, else the yield "
                     "leader; grounded enumeration only, no fuzzy "
                     "guessing; null everywhere else")
     completions: list[CompletionOut] = Field(
         default=[],
-        description=": the corpus words extending the query's "
+        description="The corpus words extending the query's "
                     "unfinished last token that co-occur with its other "
                     "terms, with exact click-yield counts: side-by-side "
                     "words first, then same-chunk, each tier by yield; "
                     "present only on the zero-hit boundary")
     separate_terms: list[SeparateTermOut] = Field(
         default=[],
-        description="(c): the escape hatch, present only when no "
+        description="The escape hatch, present only when no "
                     "extending word combines: each typed term with a "
                     "nonzero solo yield, as one-click one-term searches")
     absent_legs: list[str] = Field(
@@ -323,36 +363,6 @@ class ChunkOut(BaseModel):
     section: str | None = Field(description="manual section / LOG date / unit")
     page: int | None = Field(description="1-based page for PDF chunks, else null")
     text: str = Field(description="the complete chunk text")
-
-
-class SwitchRunOut(BaseModel):
-    """One cataloged run setting the switch: values from
-    the catalog artifact verbatim; ``family`` is the run name's prefix
-    before ``/`` (index.json's ``run_family``)."""
-
-    run: str = Field(
-        description="catalog run name, FAMILY/variant: the run whose "
-                    "effective b2mn.dat sets the switch")
-    family: str = Field(
-        description="run family: the run name's prefix before '/'")
-    value: str = Field(
-        description="the value the run sets, verbatim from the catalog "
-                    "artifact (never re-derived)")
-
-
-class SwitchRunsOut(BaseModel):
-    """The catalog join answer for one switch name."""
-
-    switch: str = Field(
-        description="the switch name, verbatim as asked: the join is "
-                    "an exact key lookup, zero fuzzy matching")
-    catalog: str = Field(
-        description='"built" | "absent": absent means no switchsets '
-                    'artifact (catalog not built), NOT "no runs"')
-    runs: list[SwitchRunOut] = Field(
-        description="cataloged runs setting this switch, run-name "
-                    "order: empty means no cataloged run sets it "
-                    "(with catalog=built)")
 
 
 class DriftOut(BaseModel):
@@ -456,6 +466,10 @@ class ReindexOut(BaseModel):
         default_factory=list,
         description="the on-disk drift this job consumed (running/"
                     "done/failed)")
+    update_notice: str | None = Field(
+        default=None,
+        description="checkout-moved-ahead notice when the checkout "
+                    "moved past the last recorded install commit (done only)")
     frame: list[str] = Field(
         default_factory=list,
         description="the live progress display as text lines - the "
@@ -467,7 +481,7 @@ class ReindexOut(BaseModel):
 
 
 class CorpusRepoOut(BaseModel):
-    """One indexed repository (: name in the chunk-source
+    """One indexed repository: name in the chunk-source
     namespace (repo, or repo/submodule for rerouted modules), the
     commit the corpus scan pinned, and its chunk count."""
 
@@ -506,12 +520,310 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
+class SessionOut(BaseModel):
+    """The instance check's answer. It proves that the service at this
+    address is the one the record names, and it hands the page the
+    second value that a rebuild request needs."""
+
+    service: str = Field(
+        default=runtime.SERVICE_MARK,
+        description='"askthedocs". A command checks for this marker '
+        "before it trusts a runtime record, because an unrelated "
+        "program can answer any request with a success status")
+    pid: int = Field(
+        description="this service's process number, for a stop by hand "
+        "when the service does not answer")
+    started_at: str = Field(
+        description="ISO 8601 UTC, when this service started")
+    page_key: str | None = Field(
+        default=None,
+        description="the second value for a rebuild request. Present "
+        "only when the request came with the session cookie, because "
+        "only the page this service serves can read this answer")
+
+
+class ShutdownOut(BaseModel):
+    """The answer to a stop request. The service stops itself right
+    after sending it."""
+
+    stopping: bool = Field(
+        default=True,
+        description="the stop was accepted and is under way")
+
+
+# ------------------------------------------------ the ign and the browser
+# Every route that carries index content or state answers only a
+# request that proves itself. A script proves itself with the ign in a
+# header. A browser proves itself with a cookie, which the service
+# sets once: after the browser arrived on the page address with the
+# ign in the query string. The page files stay open, they carry no
+# index content. See askthedocs.runtime for the ign and the record.
+
+EVENTS_PATH = "/reindex/events"
+
+# cookie name prefix: the port is appended when known (from the request
+# Host or the bound port) so two services or SSH tunnels on different
+# local ports never overwrite each other's cookie
+COOKIE_NAME = "askthedocs_session"
+
+
+def _cookie_name(request: Request, port: int | None = None) -> str:
+    """Port-scoped session cookie name for *request*."""
+    req_port = request.url.port or port
+    return f"{COOKIE_NAME}_{req_port}" if req_port else COOKIE_NAME
+
+# the header the page uses to send the second value on a rebuild
+PAGE_KEY_HEADER = "X-Askthedocs-Page-Key"
+
+# the marker a refused request's 401 carries, naming the header the
+# service wants
+_CHALLENGE = {"WWW-Authenticate": runtime.IGN_HEADER}
+
+
+class _Session:
+    """The secrets of one running service, and the time of its last
+    use. A new one is drawn at every start, so a restart leaves every
+    cookie and every ign of the run before invalid."""
+
+    def __init__(self, ign: bytes | None = None,
+                 idle_timeout: float | None = None,
+                 port: int | None = None) -> None:
+        self.ign = ign if ign is not None else runtime.new_secret()
+        # the browser's cookie holds a random value of its own, so the
+        # ign itself never sits in the browser
+        self.cookie = runtime.new_secret().hex()
+        # the second value: it travels only in the body of the session
+        # answer, which no other page on this computer can read, so a
+        # rebuild request that carries it comes from this page
+        self.page_key = runtime.new_secret().hex()
+        self.idle_timeout = (runtime.DEFAULT_IDLE_TIMEOUT
+                             if idle_timeout is None else idle_timeout)
+        self.port = port
+        self.last_use = time.monotonic()
+        self.started_at = _utcnow()
+
+
+def _sent_ign(request: Request) -> bytes | None:
+    """The ign the request sent in its header, as bytes. None when the
+    header is absent. Empty bytes when the header is there but is not
+    the ign's text form, so a value of any shape can be compared
+    without failing the check."""
+    sent = request.headers.get(runtime.IGN_HEADER)
+    if sent is None:
+        return None
+    try:
+        return bytes.fromhex(sent)
+    except ValueError:
+        return b""
+
+
+def _proof(request: Request, session: _Session) -> str | None:
+    """How the request proved itself: ``"ign"`` when its header carries
+    this service's ign, ``"cookie"`` when it carries this service's
+    cookie, None when it proved nothing. A header that is present
+    decides alone: a wrong one is refused even beside a valid cookie.
+    The comparisons run in constant time on bytes."""
+    sent = _sent_ign(request)
+    if sent is not None:
+        return "ign" if hmac.compare_digest(sent, session.ign) else None
+    cookie = request.cookies.get(_cookie_name(request, session.port))
+    if cookie is not None and hmac.compare_digest(
+            cookie.encode("utf-8"), session.cookie.encode("ascii")):
+        return "cookie"
+    return None
+
+
+def _refusal_detail(request: Request, port: int | None = None) -> str:
+    """Why a request was refused, with the way out."""
+    if request.headers.get(runtime.IGN_HEADER) is not None:
+        return ("the ign in the X-Askthedocs-Ign header does not match "
+                "this service. Each service draws its ign when it "
+                "starts, so a value from before a restart is not "
+                "valid. The current ign is in runtime.json, in the "
+                "askthedocs data folder.")
+    if request.cookies.get(_cookie_name(request, port)) is not None:
+        return ("this browser carries no valid ign for this service. "
+                "The service was restarted since its cookie was set, "
+                "or the cookie belongs to another service. Run "
+                "`askthedocs open` and use the tab it opens.")
+    return ("no ign was sent. Every request that carries index content "
+            "or state needs one. A script sends it in the "
+            "X-Askthedocs-Ign header; the value is in runtime.json, in "
+            "the askthedocs data folder. A browser receives a cookie "
+            "when `askthedocs open` opens the page.")
+
+
+class HideIgn(logging.Filter):
+    """Keeps the ign value out of the access log. The browser's first
+    arrival carries the ign in the query string, and the server's
+    access log would write that line as it is. This filter replaces
+    the value with a marker, so the log still shows that the arrival
+    happened and never shows the ign."""
+
+    _in_address = re.compile(
+        "([?&]" + re.escape(runtime.IGN_PARAM) + "=)[^&]*")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # the server's access records carry five values, the third
+        # being the requested path with its query string
+        args = record.args
+        if (isinstance(args, tuple) and len(args) == 5
+                and isinstance(args[2], str)
+                and f"{runtime.IGN_PARAM}=" in args[2]):
+            hidden = self._in_address.sub(r"\1<not logged>", args[2])
+            record.args = (args[0], args[1], hidden, args[3], args[4])
+        return True
+
+
+def _log_config() -> dict:
+    """The server's own logging setup, with two additions: the filter
+    that keeps the ign out of the access log, and a handler for this
+    service's own messages, so the reason it gives when it stops
+    itself reaches the log."""
+    import uvicorn
+    config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    config["filters"] = {"hide_ign": {"()": HideIgn}}
+    config["loggers"]["uvicorn.access"]["filters"] = ["hide_ign"]
+    # the server's default setup names the server's own loggers only,
+    # so a message of this service below the warning level would reach
+    # no handler at all
+    config["loggers"]["askthedocs"] = {
+        "handlers": ["default"], "level": "INFO", "propagate": False}
+    return config
+
+
+class _Housekeeping:
+    """One background thread per service. Once a second it asks two
+    questions and stops the service on a yes.
+
+    1. Does the record still name this service? Another start by the
+       same user can overwrite the record a moment after this service
+       wrote it. The record then names that other service, and this
+       one stops, so one user is left with one service.
+    2. Has the service been idle for the whole idle time? Use is a
+       request the user caused. The event stream of an open tab is
+       not use, so a tab that nobody looks at does not keep the
+       service alive.
+
+    Neither stop runs while a rebuild is running: the stop waits
+    until the rebuild has landed."""
+
+    INTERVAL_S = 1.0
+    MISSING_LIMIT = 2
+
+    #: what a check decided
+    SUPERSEDED = "superseded"
+    IDLE = "idle"
+
+    def __init__(self, application: FastAPI) -> None:
+        self.application = application
+        self.done = threading.Event()
+        self._missing_checks = 0
+
+    def wanted(self) -> bool:
+        """True when there is anything to watch: an idle time, or a
+        record that could be replaced."""
+        state = self.application.state
+        return (state.session.idle_timeout > 0
+                or state.record_path is not None)
+
+    def decision(self) -> str | None:
+        """What the current facts call for, or None when the service
+        keeps running."""
+        state = self.application.state
+        if state.gate.job_running():
+            return None
+        if state.record_path is not None and state.start_tag is not None:
+            try:
+                raw = state.record_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                self._missing_checks += 1
+                if self._missing_checks >= self.MISSING_LIMIT:
+                    return self.SUPERSEDED
+            except OSError as exc:
+                self._missing_checks = 0
+                _log.warning("could not read runtime record %s (%s); "
+                             "keeping service running",
+                             state.record_path, exc)
+            else:
+                self._missing_checks = 0
+                try:
+                    value = json.loads(raw)
+                except ValueError:
+                    value = None
+                if (runtime.valid_record(value)
+                        and value["start_tag"] != state.start_tag):
+                    return self.SUPERSEDED
+        timeout = state.session.idle_timeout
+        if timeout > 0 and time.monotonic() - state.session.last_use >= timeout:
+            return self.IDLE
+        return None
+
+    def run(self) -> None:
+        state = self.application.state
+        while not self.done.wait(self.INTERVAL_S):
+            try:
+                decision = self.decision()
+            except Exception:  # noqa: BLE001 - one failed check must
+                _log.warning("a background check of the service failed",
+                             exc_info=True)   # never end the others
+                continue
+            if decision is None:
+                continue
+            if decision == self.IDLE:
+                _log.info("no request for %s seconds: stopping",
+                          state.session.idle_timeout)
+            elif self._missing_checks >= self.MISSING_LIMIT:
+                _log.info("the runtime record is gone: stopping")
+            else:
+                _log.info("the runtime record names another service of "
+                          "this user: stopping")
+            stop = getattr(state, "stop", None)
+            if stop is None:
+                _log.error("this service cannot stop itself: it was "
+                           "not started through its own entry point")
+                return
+            stop()
+            return
+
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI):
+    """Runs while the service is up. At the start it begins the
+    background checks and, when started through the entry point, launches
+    the startup freshness check in a daemon thread so a slow disk never
+    blocks boot. At the stop it ends them and removes the record, but
+    only while the record still names this service."""
+    housekeeping = _Housekeeping(application)
+    if housekeeping.wanted():
+        threading.Thread(target=housekeeping.run, daemon=True,
+                         name="askthedocs-housekeeping").start()
+    if getattr(application.state, "run_startup_verdict", False):
+        db_arg = getattr(application.state, "startup_verdict_db", None)
+        threading.Thread(target=_startup_verdict, args=(db_arg,),
+                         daemon=True,
+                         name="askthedocs-startup-verdict").start()
+    try:
+        yield
+    finally:
+        housekeeping.done.set()
+        state = application.state
+        if state.record_path is not None and state.start_tag is not None:
+            runtime.remove_record(state.record_path, state.start_tag)
+            state.record_cleanup_attempted = True
+        if state.start_tag is not None:
+            folder = (state.record_path.parent
+                      if state.record_path is not None
+                      else locate.user_share())
+            runtime.remove_redirect(state.start_tag, folder=folder)
+
+
 # ---------------------------------------------------------------- app
 
 class _ReindexJob:
-    """One rebuild job's mutable state. The lock guards the
-    double-trigger; fields are written only by the supervision thread
-    (under the lock) and read without it — simple attribute reads.
+    """One rebuild job's mutable state. The lock guards both the
+    double-trigger and every snapshot read through :meth:`out` (no
+    unlocked torn reads).
     The rebuild itself runs as a DEDICATED CHILD PROCESS the
     supervision thread spawns and watches; the child's display frames
     cross through the frame file it streams, which GET /reindex
@@ -529,6 +841,7 @@ class _ReindexJob:
         self.carried_legs: list[str] = []
         self.skipped_sources: list[str] = []
         self.drifted_legs: list[str] = []
+        self.update_notice: str | None = None
         # where the child streams its display frames (None until the
         # app resolves a store): GET /reindex serves this file's
         # content so the web progress modal replays the exact CLI
@@ -551,12 +864,12 @@ class _ReindexJob:
             self.carried_legs = []
             self.skipped_sources = []
             self.drifted_legs = list(drifted)
+            self.update_notice = None
             self._t0 = time.monotonic()
             return True
 
     def finish(self, summary: dict) -> None:
         with self.lock:
-            self.status = "done"
             self.finished_at = _utcnow()
             self.duration_s = time.monotonic() - (self._t0 or
                                                   time.monotonic())
@@ -566,37 +879,49 @@ class _ReindexJob:
                                      .get("legs") or [])
             self.skipped_sources = list(
                 summary.get("failed_sources") or [])
+            self.update_notice = summary.get("update_notice") or None
+            self.status = "done"
 
     def fail(self, message: str) -> None:
         with self.lock:
-            self.status = "failed"
             self.finished_at = _utcnow()
             self.duration_s = time.monotonic() - (self._t0 or
                                                   time.monotonic())
             self.error = message
+            self.status = "failed"
 
-    def out(self) -> ReindexOut:
-        frame: list[str] = []
+    def read_frame(self) -> list[str]:
+        """Read the child's current frame file off disk (safe to run in a
+        worker thread)."""
+        with self.lock:
+            frame_file = self.frame_file
+            started_at = self.started_at
+        if frame_file is None or started_at is None:
+            return []
+        try:
+            return list(json.loads(
+                frame_file.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return []  # not written yet, or mid-replace: the next poll serves it
+
+    def out(self, *, frame: list[str] | None = None) -> ReindexOut:
         # the frame file serves only after a job has begun in THIS
         # process: before that (idle at boot) it may not exist, or may
         # hold a closing frame an earlier service generation left -
         # the honest idle answer is empty
-        if self.frame_file is not None and self.started_at is not None:
-            try:
-                frame = list(json.loads(
-                    self.frame_file.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                frame = []  # not written yet, or mid-replace: the next
-                # poll serves it
-        return ReindexOut(
-            status=self.status, started_at=self.started_at,
-            finished_at=self.finished_at, duration_s=self.duration_s,
-            error=self.error, chunks_total=self.chunks_total,
-            db_sha256_8=self.db_sha256_8,
-            carried_legs=list(self.carried_legs),
-            skipped_sources=list(self.skipped_sources),
-            drifted_legs=list(self.drifted_legs),
-            frame=frame)
+        if frame is None:
+            frame = self.read_frame()
+        with self.lock:
+            return ReindexOut(
+                status=self.status, started_at=self.started_at,
+                finished_at=self.finished_at, duration_s=self.duration_s,
+                error=self.error, chunks_total=self.chunks_total,
+                db_sha256_8=self.db_sha256_8,
+                carried_legs=list(self.carried_legs),
+                skipped_sources=list(self.skipped_sources),
+                drifted_legs=list(self.drifted_legs),
+                update_notice=self.update_notice,
+                frame=list(frame))
 
 
 # ------------------------------------------- corpus-wide operations
@@ -647,17 +972,16 @@ class _CorpusGate:
     - the post-job verdict (:meth:`stash_verdict` / :meth:`take_verdict`)
       answers the immediate after-done freshness check from what the
       just-finished rebuild consumed, so no hash ever races the
-      boundary.  Served ONCE, briefly, and only to the connection
-      that watched the job (owner ruling, 2026-11-09: the done-branch
-      check rides the polling page's keep-alive socket; a reloaded
-      page always asks from a NEW socket, so it re-hashes and a
-      cancelled done-branch check can never leak its "current" into a
-      later page-load verdict — the race was proven live).  Under push
-      the watcher is an ATTACHED event stream, and the stash
-      prefers it BY ATTACHMENT — not by sample phase, so even a job
-      shorter than one stream sample lands its verdict on the stream
-      that will carry the terminal.  Any other check, or any check
-      after the window, re-hashes as always.
+      boundary.  Served briefly to the connection that polled the job
+      (the done-branch check rides the polling page's keep-alive socket;
+      a reloaded page always asks from a NEW socket, so it re-hashes and
+      a cancelled done-branch check can never leak its "current" into a
+      later page-load verdict).  Under push, every ATTACHED event stream
+      is registered as a watcher and receives the post-job verdict on
+      its terminal event (matched by attachment rather than sample
+      phase, so even a job shorter than one sample delivers its verdict
+      to every open tab).  Any other check, or any check after the
+      window, re-hashes as always.
     """
 
     # how long the post-job verdict answers (seconds): comfortably
@@ -671,9 +995,10 @@ class _CorpusGate:
         self._job = False
         self._verdict: StatusOut | None = None
         self._verdict_peer: tuple | None = None
+        self._verdict_streams: set[object] = set()
         self._verdict_until = 0.0
         self._poll_peer: tuple | None = None
-        self._stream_peer: tuple | None = None
+        self._streams: set[object] = set()
 
     def hash(self, compute):
         """Run *compute* (the corpus re-hash) as the one shared
@@ -705,11 +1030,13 @@ class _CorpusGate:
     def claim_job(self) -> None:
         """The corpus is held by a rebuild job: hashes starting now
         refuse until it lands.  A new job also voids any leftover
-        post-job verdict — its "built just now" would describe the
+        post-job verdict: its "built just now" would describe the
         previous build."""
         with self._lock:
             self._job = True
             self._verdict = None
+            self._verdict_peer = None
+            self._verdict_streams.clear()
 
     def release_job(self) -> None:
         with self._lock:
@@ -727,48 +1054,55 @@ class _CorpusGate:
         with self._lock:
             self._poll_peer = tuple(peer) if peer is not None else None
 
-    def note_stream(self, peer: tuple | None) -> None:
-        """The push face's note_poll: an ATTACHED event stream is the
-        job's watcher, and the last stream to sample wins -
-        the same last-writer rule the poll obeys beside it."""
+    def note_stream(self, peer: object | None) -> None:
+        """Register an attached event stream as a watcher of the active
+        job so every open tab receives the post-job verdict."""
+        if peer is None:
+            return
+        key = tuple(peer) if isinstance(peer, (list, tuple)) else peer
         with self._lock:
-            self._stream_peer = tuple(peer) if peer is not None else None
+            self._streams.add(key)
 
-    def end_stream(self, peer: tuple | None) -> None:
-        """Clear the stream binding when THIS stream ends, leaving a
-        newer stream's claim intact (the disconnect/cancel path of
-        the events generator)."""
+    def end_stream(self, peer: object | None) -> None:
+        """Remove a stream registration when that stream ends, leaving
+        every other open tab's claim intact."""
+        if peer is None:
+            return
+        key = tuple(peer) if isinstance(peer, (list, tuple)) else peer
         with self._lock:
-            if peer is not None and self._stream_peer == tuple(peer):
-                self._stream_peer = None
+            self._streams.discard(key)
+            self._verdict_streams.discard(key)
 
     def stash_verdict(self, out: StatusOut) -> None:
-        """Stash the post-job verdict bound to the job's watcher: an
-        attached event stream when one exists (its terminal carries
-        the verdict), else the peer that last polled the job (None
-        when neither ever did — then it is served to nobody and
-        simply expires)."""
+        """Stash the post-job verdict for every attached event stream
+        (or the last polling peer when no stream is attached); kept
+        until the next job starts or the validity window expires."""
         with self._lock:
             self._verdict = out
-            self._verdict_peer = self._stream_peer or self._poll_peer
             self._verdict_until = time.monotonic() + self.VERDICT_VALID_S
+            self._verdict_streams = set(self._streams)
+            self._verdict_peer = None if self._streams else self._poll_peer
 
-    def take_verdict(self, peer: tuple | None) -> StatusOut | None:
-        """Consume the post-job verdict if the asking peer is the
-        polling connection and the window holds; None means the
-        caller re-hashes (a different connection — a reloaded page —
-        the check arrived late, a later job voided it, or no job ever
-        landed)."""
-        asker = tuple(peer) if peer is not None else None
+    def take_verdict(self, peer: object | None) -> StatusOut | None:
+        """Deliver the post-job verdict to an attached stream (once per
+        stream, keeping it for sibling tabs until the job changes or the
+        window expires) or to the polling peer (once-only)."""
+        if peer is None:
+            return None
+        asker = tuple(peer) if isinstance(peer, (list, tuple)) else peer
         with self._lock:
             if (self._verdict is None
-                    or time.monotonic() > self._verdict_until
-                    or asker != self._verdict_peer):
-                self._verdict = None
+                    or time.monotonic() > self._verdict_until):
                 return None
-            out = self._verdict
-            self._verdict = None
-            return out
+            if asker in self._verdict_streams:
+                self._verdict_streams.discard(asker)
+                return self._verdict
+            if self._verdict_peer is not None:
+                if asker == self._verdict_peer:
+                    self._verdict_peer = None
+                    return self._verdict
+                self._verdict_peer = None
+            return None
 
 
 def _utcnow() -> str:
@@ -821,7 +1155,7 @@ def _post_job_verdict(db_path: Path,
     return _status_out(recorded, recorded, repos, roll)
 
 
-def _child_argv(legs: dict[str, Path], build_dir: Path,
+def _child_argv(legs: dict[str, Path], build_dir: Path | None,
                 final_dir: Path, carry_from: Path, frame_file: Path,
                 result_file: Path) -> list[str]:
     """The reindex child command: this same interpreter running the
@@ -831,11 +1165,12 @@ def _child_argv(legs: dict[str, Path], build_dir: Path,
     the stub-driven tests pin; the real child is exercised end to end
     by the rebuild and byte-identity tests."""
     argv = [sys.executable, "-m", "askthedocs.reindexjob",
-            "--build-dir", str(build_dir),
             "--final-dir", str(final_dir),
             "--carry-from", str(carry_from),
             "--frame-file", str(frame_file),
             "--result-file", str(result_file)]
+    if build_dir is not None:
+        argv += ["--build-dir", str(build_dir)]
     for name, path in legs.items():
         argv += ["--leg", f"{name}={path}"]
     return argv
@@ -855,71 +1190,129 @@ def _run_reindex(job: _ReindexJob, db_path: Path,
     stashed from the swapped-in manifest BEFORE the job reports done,
     so the client's after-done check can never land between the swap
     and the stash.  If this service dies mid-child, the child finishes
-    its swap alone (deterministic and atomic, harmless) and the next
-    run cleans the stale temporary directory as ever."""
+    its swap alone (deterministic and atomic, harmless); a child that
+    is killed leaves at most a temporary folder and a staging file,
+    and the next build sweeps them (a staging file whose process is
+    gone, a temporary folder older than a day)."""
     store_dir = db_path.parent
     frame_file = store_dir / ".reindex-frame.json"
     result_file = store_dir / ".reindex-result.json"
     child_out = store_dir / ".reindex-child.out"
     child_err = store_dir / ".reindex-child.err"
-    # an empty frame for the first poll; writing it also resets
-    # whatever an earlier job (or an earlier service generation) left
-    write_json_atomic(frame_file, [])
+    settled = False
+    released = False
+
+    def _release() -> None:
+        nonlocal released
+        if not released:
+            gate.release_job()
+            released = True
+
     try:
+        # an empty frame for the first poll; writing it also resets
+        # whatever an earlier job (or an earlier service generation) left.
+        # The result record of an earlier run goes with it: a child that
+        # writes no record (a kill, a crash at start) is then reported by
+        # its exit code, never by the failure of the run before
+        write_json_atomic(frame_file, [])
+        try:
+            result_file.unlink()
+        except OSError:
+            pass
         with open(child_out, "wb") as out_f, \
                 open(child_err, "wb") as err_f:
             child = subprocess.Popen(
-                _child_argv(repos, store_dir / ".reindex-tmp", store_dir,
-                            db_path, frame_file, result_file),
+                _child_argv(
+                    repos, None,
+                    store_dir, db_path, frame_file, result_file),
                 stdout=out_f, stderr=err_f, stdin=subprocess.DEVNULL)
-    except OSError as exc:
-        job.fail(f"the rebuild process could not start: {exc}")
-        gate.release_job()
-        return
-    returncode = child.wait()  # blocks here and reaps: no zombie, ever
-    record: dict | None = None
-    try:
-        record = json.loads(result_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        record = None
-    ok = returncode == 0 and record is not None and bool(record.get("ok"))
-    message: str | None = None
-    if not ok:
-        # the child's own failure report when it managed one; else the
-        # exit code plus whatever it printed (a hard kill, a startup
-        # crash - the capture display writes nothing to the stream, so
-        # anything here is diagnostic gold on the failure path)
-        if record is not None and not record.get("ok"):
-            message = record.get("error")
-        if not message:
-            tail = ""
+        returncode = child.wait()  # blocks here and reaps: no zombie, ever
+        record: dict | None = None
+        try:
+            record = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
+        stream_error = (record or {}).get("stream_error")
+        if stream_error:
+            # the child's display thread died during the build (a home
+            # that fills): the modal froze, the log says why
+            _log.warning("%s", stream_error)
+        ok = returncode == 0 and record is not None and bool(record.get("ok"))
+        message: str | None = None
+        child_tail = ""
+        if not ok:
+            # the child's own failure report when it managed one; else the
+            # exit code plus whatever it printed (a hard kill, a startup
+            # crash - the capture display writes nothing to the stream, so
+            # anything here is diagnostic gold on the failure path)
+            err_tail = ""
+            out_tail = ""
             try:
-                tail = child_err.read_text(errors="replace").strip()
+                err_tail = child_err.read_text(
+                    encoding="utf-8", errors="replace").strip()
             except OSError:
                 pass
-            message = (f"the rebuild process exited with code "
-                       f"{returncode}"
-                       + (f": {tail[-1500:]}" if tail else ""))
-    gate.release_job()
-    if ok:
-        # the build landed and swapped: hand the boundary check its
-        # answer from the rebuild itself BEFORE the job reports done
-        # (diagnostic only on failure - the job has succeeded
-        # regardless); then the captured logs are noise and go
-        try:
-            gate.stash_verdict(_post_job_verdict(db_path, repos))
-        except Exception:  # noqa: BLE001
-            _log.warning("post-job freshness verdict unavailable; the "
-                         "next check re-hashes", exc_info=True)
-        job.finish(record or {})
-        child_out.unlink(missing_ok=True)
-        child_err.unlink(missing_ok=True)
-    else:
-        job.fail(str(message))
+            try:
+                out_tail = child_out.read_text(
+                    encoding="utf-8", errors="replace").strip()
+            except OSError:
+                pass
+            if record is not None and not record.get("ok"):
+                message = record.get("error")
+            if not message:
+                message = (f"the rebuild process exited with code "
+                           f"{returncode}"
+                           + (f": {err_tail[-1500:]}" if err_tail else ""))
+            parts = [p for p in (err_tail, out_tail) if p]
+            if parts:
+                child_tail = "\n".join(parts)[-1500:]
+        _release()
+        if ok:
+            # the build landed and swapped: hand the boundary check its
+            # answer from the rebuild itself BEFORE the job reports done
+            # (diagnostic only on failure - the job has succeeded
+            # regardless); the captured logs are cleaned in finally
+            try:
+                gate.stash_verdict(_post_job_verdict(db_path, repos))
+            except Exception:  # noqa: BLE001
+                _log.warning("post-job freshness verdict unavailable; the "
+                             "next check re-hashes", exc_info=True)
+            job.finish(record or {})
+            settled = True
+            update_notice = (record or {}).get("update_notice")
+            if update_notice:
+                _log.info("%s", update_notice)
+        else:
+            _log.error("rebuild failed: %s", message)
+            if child_tail:
+                _log.warning("rebuild child output: %s", child_tail)
+            job.fail(str(message))
+            settled = True
+    except OSError as exc:
+        _release()
+        if not settled:
+            msg = f"the rebuild process could not start: {exc}"
+            _log.error("rebuild failed: %s", msg)
+            job.fail(msg)
+            settled = True
+    except Exception as exc:  # noqa: BLE001
+        _release()
+        if not settled:
+            msg = f"the rebuild failed: {exc}"
+            _log.error("rebuild failed: %s", msg)
+            job.fail(msg)
+            settled = True
+    finally:
+        for log_file in (child_out, child_err):
+            try:
+                log_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _release()
 
 
 # -------------------------------------------- the events stream
-# The progress modal moved from POLL to PUSH (owner ruling, 2026-11-10):
+# The progress modal runs on PUSH, not on POLL:
 # the page opens ONE long-lived Server-Sent Events stream instead of
 # asking GET /reindex every 2 s.  This stream adds NO second state
 # machine: the job slot and the child's frame file stay the single
@@ -955,7 +1348,7 @@ def _frame_delta(old: list[str], new: list[str]) -> dict:
     by implication; a longer one carries every new line in the change
     set), so the client's line state is always fully determined.  The
     frame is a flat list of display lines - 'what changed' is exactly
-    this positional diff and nothing more (the anti-goal, ruled: no
+    this positional diff and nothing more (the anti-goal: no
     second display model in the service)."""
     changes = [{"i": i, "text": text}
                for i, (was, text) in enumerate(zip(old, new))
@@ -981,10 +1374,9 @@ async def _reindex_event_stream(request: Request,
       dense stages batch into counter updates inside single lines,
       never per-file events);
     - ``done``/``failed`` - the terminal: the settled job state plus,
-      when THIS connection earned it, the post-job freshness verdict
-      (the once-only rule carried over from the poll: an attached
-      stream IS the polling connection, and the verdict is consumed
-      by exactly one terminal, never replayed).
+      when THIS stream was attached during the job, the post-job
+      freshness verdict (each attached stream receives it on its
+      terminal event; later reconnects never replay it).
 
     After the terminal the stream CLOSES.  A connection arriving at a
     settled slot - the browser's automatic reconnect, a page that
@@ -997,29 +1389,30 @@ async def _reindex_event_stream(request: Request,
     releases."""
     job: _ReindexJob = application.state.reindex
     gate: _CorpusGate = application.state.gate
+    stream_token = object()
     last_status: str | None = None
     last_frame: list[str] = []
     last_keepalive = time.monotonic()
     try:
         while True:
-            # under push, an attached stream is the job's watcher: the
-            # binding is by ATTACHMENT (asserted every sample, cleared
-            # only by this stream's own end), so the POST that starts
-            # the job noting ITS own socket cannot steal the verdict
-            # from the stream that will carry the terminal - even for
-            # a job shorter than one sample tick
-            gate.note_stream(request.client)
-            out = job.out()
+            # the server is stopping: end the stream now, whatever
+            # caused the stop (a stop request, an interrupt from the
+            # keyboard, a signal, the idle stop). An open stream holds
+            # its connection and would keep the process alive
+            server = getattr(application.state, "server", None)
+            if server is not None and server.should_exit:
+                return
+            gate.note_stream(stream_token)
+            frame = await asyncio.to_thread(job.read_frame)
+            out = job.out(frame=frame)
             if out.status != last_status:
                 if out.status in ("done", "failed"):
                     # terminal: settle with the summary and, when this
-                    # connection holds it, the verdict - then close for
-                    # good (the state was sampled AFTER the supervisor
-                    # finished the job, so the stash has already
-                    # happened)
+                    # stream watched the job, the verdict - then close
+                    # for good
                     payload = jsonable_encoder(out)
                     payload["verdict"] = jsonable_encoder(
-                        gate.take_verdict(request.client))
+                        gate.take_verdict(stream_token))
                     yield _sse(out.status, payload)
                     return
                 yield _sse("snapshot", jsonable_encoder(out))
@@ -1035,14 +1428,18 @@ async def _reindex_event_stream(request: Request,
             await asyncio.sleep(_EVENT_POLL_S)
     finally:
         # the stream ended (terminal sent, client gone, or cancelled):
-        # release the watcher claim unless a newer stream took it
-        gate.end_stream(request.client)
+        # remove this stream's registration
+        gate.end_stream(stream_token)
 
 
 def create_app(db_path: Path | None = None,
                repos: dict[str, Path] | None = None,
                static_dir: Path | None = None,
-               switchsets_path: Path | None = None) -> FastAPI:
+               *, ign: bytes | None = None,
+               idle_timeout: float | None = None,
+               record_path: Path | None = None,
+               start_tag: str | None = None,
+               port: int | None = None) -> FastAPI:
     """Build the service over one chunk store.
 
     ``db_path`` defaults to the discovery ladder — ``ASKTHEDOCS_DB``
@@ -1055,17 +1452,24 @@ def create_app(db_path: Path | None = None,
     ladder's placements message.  ``repos`` defaults to the sibling
     reference repos (only /status walks them, read-only).
     ``static_dir`` defaults to ``ASKTHEDOCS_STATIC`` (env) and mounts
-    a built web client at ``/`` api-mode deployment; API
-    routes keep precedence). ``switchsets_path`` defaults
-    to ``ASKTHEDOCS_SWITCHSETS`` (env) then the sibling catalog's
-    ``out/switchsets.json`` — read at REQUEST time by /switchruns,
-    never by the askthedocs build.  Tests inject all four.
+    a built web client at ``/`` (API routes keep precedence).
+
+    ``ign`` is this run's secret; None draws a new one.
+    ``idle_timeout`` is the number of seconds without use after which
+    the service stops itself (None takes the default of
+    :mod:`askthedocs.runtime`, zero switches the stop off).
+    ``record_path`` and ``start_tag`` are given when the service was
+    started through its entry point: the record at that path carries
+    that tag, the service watches it for a replacement by a later
+    start, and it removes the record when it stops. Tests inject
+    whichever of these they need.
     """
     db_missing: str | None = None
     if db_path is None:
         try:
             db_path = locate.resolve_db()
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, locate.StoreValidationError,
+                floor.FloorError) as exc:
             db_missing = str(exc)
             _log.warning(
                 "no chunk store found: every data route answers 503 "
@@ -1073,32 +1477,35 @@ def create_app(db_path: Path | None = None,
     if static_dir is None:
         env_static = os.environ.get(STATIC_ENV)
         static_dir = Path(env_static) if env_static else None
-    if switchsets_path is None:
-        env_switchsets = os.environ.get(SWITCHSETS_ENV)
-        switchsets_path = (Path(env_switchsets) if env_switchsets
-                           else switchruns.default_switchsets())
     application = FastAPI(
         title="askthedocs service",
         version=__version__,
+        lifespan=_lifespan,
+        docs_url=None,
+        redoc_url=None,
         description=("Search the SOLPS-ITER documentation corpus with "
                      "citations: manual sections, dated changelog "
                      "entries, b2mn.dat switches and the implementing "
-                     "Fortran units, one ranked result). Thin "
+                     "Fortran units, one ranked result. Thin "
                      "wrappers over askthedocs.api: the CLI, MCP tools, web "
-                     "index and this service share one implementation."),
+                     "index and this service share one implementation. "
+                     "Every route that carries index content or state "
+                     "answers only a request that proves itself with "
+                     "the ign of this run, in a header or through the "
+                     "session cookie (see askthedocs.runtime)."),
+        responses={401: {"model": ErrorResponse,
+                         "description": "The request proved nothing: "
+                         "no ign of this service in the header and no "
+                         "cookie of this service"}},
     )
     application.state.db_path = Path(db_path) if db_path is not None else None
     application.state.db_missing = db_missing  # placements message or None
     application.state.repos = repos  # None → the discovery ladder at call
-    # the catalog join's artifact reader — mtime-cached, so
-    # a rebuilt ../catalog is picked up on the next request without a
-    # service restart
-    application.state.switchsets = switchruns.Switchsets(switchsets_path)
     # the reindex job — one slot per service, double-trigger
-    # safe; the first write-capable endpoint on a deliberately local,
-    # unauthenticated service (README §runbook).  Its child streams
-    # display frames beside the store (the frame file is per-store,
-    # so two services on two stores never cross frames)
+    # safe; the one endpoint that changes state, and it answers only
+    # a request that proved itself (see require_ign below).  Its child
+    # streams display frames beside the store (the frame file is
+    # per-store, so two services on two stores never cross frames)
     application.state.reindex = _ReindexJob()
     if application.state.db_path is not None:
         application.state.reindex.frame_file = (
@@ -1107,8 +1514,97 @@ def create_app(db_path: Path | None = None,
     # hash, the POST drift gate, the rebuild job) + the post-job
     # verdict cache — see _CorpusGate
     application.state.gate = _CorpusGate()
+    # this run's secrets, and what the entry point adds when it starts
+    # the service: the record it wrote, how the service stops itself,
+    # and the server whose stop flag the event streams watch. The last
+    # two are None in an application built by hand, as the tests do.
+    session = _Session(ign, idle_timeout, port=port)
+    application.state.session = session
+    application.state.record_path = record_path
+    application.state.start_tag = start_tag
+    application.state.stop = None
+    application.state.server = None
+    application.state.run_startup_verdict = False
+    application.state.startup_verdict_db = None
 
-    @application.get("/search", response_model=SearchOut,
+    async def require_ign(request: Request) -> None:
+        """Refuse, with the reason, any request that proved nothing.
+        This runs before the route's own work, so a refused request
+        starts no job and runs no corpus hash. An accepted request
+        counts as use for the idle stop, except the event stream: an
+        open tab holds that connection without the user doing
+        anything."""
+        if _proof(request, session) is None:
+            raise HTTPException(status_code=401,
+                                detail=_refusal_detail(request, session.port),
+                                headers=_CHALLENGE)
+        if request.url.path != EVENTS_PATH:
+            session.last_use = time.monotonic()
+
+    # Two routers. ``arrival`` holds the one open route: the browser's
+    # first arrival, which carries the ign and no index content.
+    # ``protected`` holds every route that carries index content or
+    # state; a new route of that kind belongs on it.
+    arrival = APIRouter()
+    protected = APIRouter(dependencies=[Depends(require_ign)])
+
+    @arrival.get("/", include_in_schema=False)
+    def arrive(request: Request,
+               ign: str | None = Query(
+                   default=None,
+                   description="the ign of this service, as askthedocs "
+                               "open puts it in the address")) -> Response:
+        """The browser's first arrival. ``askthedocs open`` opens the
+        page address with the ign in the query string. A valid ign
+        sets the session cookie and sends the browser on to the same
+        address without the ign, so the address bar is clean. A wrong
+        ign is refused and sets no cookie. No ign serves the page as
+        usual: the page files are open."""
+        if ign is None:
+            index = (static_dir / "index.html"
+                     if static_dir is not None else None)
+            if index is None or not index.is_file():
+                raise HTTPException(
+                    status_code=404,
+                    detail="this service carries no web client, so "
+                           "there is no page at this address")
+            return FileResponse(index)
+        try:
+            sent = bytes.fromhex(ign)
+        except ValueError:
+            sent = b""
+        if not hmac.compare_digest(sent, session.ign):
+            raise HTTPException(
+                status_code=401,
+                detail="the ign in the address does not match this "
+                       "service. It was drawn when this service "
+                       "started, so an address from before a restart "
+                       "is not valid. Run `askthedocs open`: it opens "
+                       "the page with the current ign.")
+        session.last_use = time.monotonic()
+        clean = request.url.path
+        rest = [(key, value) for key, value in
+                request.query_params.multi_items()
+                if key != runtime.IGN_PARAM]
+        if rest:
+            clean += "?" + urlencode(rest)
+        response = RedirectResponse(url=clean, status_code=307)
+        # hidden from page scripts, and sent by the browser to this
+        # site only. No "secure" flag: the address is plain HTTP.
+        response.set_cookie(_cookie_name(request, session.port),
+                            session.cookie,
+                            httponly=True, samesite="strict", path="/")
+        if application.state.start_tag:
+            folder = (application.state.record_path.parent
+                      if application.state.record_path is not None
+                      else locate.user_share())
+            runtime.remove_redirect(application.state.start_tag,
+                                    folder=folder)
+        return response
+
+    application.include_router(arrival)
+
+    @protected.get("/search", response_model=SearchOut,
                      responses={400: {"model": ErrorResponse},
                                 503: {"model": ErrorResponse}},
                      summary="Ranked search with citations")
@@ -1124,7 +1620,7 @@ def create_app(db_path: Path | None = None,
                                "source_switch, …)"),
                typeahead: bool = Query(
                    default=False,
-                   description=": answer a TYPING state: the exact "
+                   description="Answer a TYPING state: the exact "
                                "tier keeps committed order and ranking, "
                                "and completion hits (words extending the "
                                "unfinished last word, >= 3 chars) ride "
@@ -1143,7 +1639,8 @@ def create_app(db_path: Path | None = None,
                 result = api.search(q, db_path=application.state.db_path,
                                     limit=limit, cluster=cluster)
                 completions_total = 0
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, locate.StoreValidationError,
+                floor.FloorError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1174,7 +1671,7 @@ def create_app(db_path: Path | None = None,
                 completion=h.completion) for h in result.hits],
         )
 
-    @application.get("/chunk/{chunk_id}", response_model=ChunkOut,
+    @protected.get("/chunk/{chunk_id}", response_model=ChunkOut,
                      responses={404: {"model": ErrorResponse},
                                 503: {"model": ErrorResponse}},
                      summary="One chunk in full, with provenance")
@@ -1183,7 +1680,8 @@ def create_app(db_path: Path | None = None,
         """The full text behind a hit: what a citation resolves to."""
         try:
             full = api.get(chunk_id, db_path=application.state.db_path)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, locate.StoreValidationError,
+                floor.FloorError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if full is None:
             raise HTTPException(status_code=404,
@@ -1192,10 +1690,10 @@ def create_app(db_path: Path | None = None,
                         cluster=full.cluster, section=full.section,
                         page=full.page, text=full.text)
 
-    @application.get("/status", response_model=StatusOut,
+    @protected.get("/status", response_model=StatusOut,
                      responses={409: {"model": StatusOut},
                                 503: {"model": ErrorResponse}},
-                     summary="Index staleness)")
+                     summary="Index staleness")
     def status(request: Request) -> StatusOut:
         """Re-hash the corpus and diff it against the build manifest
         stored in the DB, rolled up to per-leg verdicts:
@@ -1210,13 +1708,15 @@ def create_app(db_path: Path | None = None,
         The ordering rule (the rebuild itself now runs as a dedicated
         CHILD PROCESS): the check arriving right after a rebuild
         landed is answered from that rebuild's own result (current by
-        construction, instant, never a hash racing the boundary —
-        served only to the connection that polled the job, so a
-        reloaded page's first check re-hashes as always); a check
-        arriving while a rebuild runs answers the named 503 — a
-        mid-run verdict would describe a store the landing job is
-        about to replace; every other check re-hashes, single-flight
-        (concurrent callers share the one in-flight hash)."""
+        construction, instant, never a hash racing the boundary:
+        served to the connection that polled the job and to attached
+        event streams, so a reloaded page's first check re-hashes as
+        always); a check arriving while a rebuild runs answers the
+        named 503 (a mid-run verdict would describe a store the landing
+        job is about to replace); every other check re-hashes, single-flight
+        (concurrent callers share the one in-flight hash). A file
+        that vanishes while the check runs counts as removed. A file
+        that cannot be read is a 503 that names it."""
         db = _require_db(application)
         gate: _CorpusGate = application.state.gate
         cached = gate.take_verdict(request.client)
@@ -1226,7 +1726,7 @@ def create_app(db_path: Path | None = None,
             raise HTTPException(
                 status_code=503,
                 detail="a rebuild is running; freshness is re-checked "
-                       "when it lands (poll GET /reindex)")
+                       "when it lands")
         repos_now = _require_repos(application)
         try:
             current = gate.hash(lambda: state.current_inputs(repos_now))
@@ -1236,7 +1736,12 @@ def create_app(db_path: Path | None = None,
             raise HTTPException(
                 status_code=503,
                 detail="a rebuild is running; freshness is re-checked "
-                       "when it lands (poll GET /reindex)") from exc
+                       "when it lands") from exc
+        except state.UnreadableSource as exc:
+            # a corpus file is there and cannot be read: named, never
+            # a 500. A file that vanished under the check raises
+            # nothing: it is among the removed ones of the verdict.
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         # the manifest is read AFTER the hash: a rebuild may have
         # swapped the store while the hash ran, and pairing the fresh
         # disk state with the fresh manifest keeps the two sides of
@@ -1254,7 +1759,7 @@ def create_app(db_path: Path | None = None,
                                 content=jsonable_encoder(out))
         return out
 
-    @application.post("/reindex", response_model=ReindexOut,
+    @protected.post("/reindex", response_model=ReindexOut,
                       status_code=202,
                       responses={409: {"model": ErrorResponse},
                                  503: {"model": ErrorResponse}},
@@ -1284,7 +1789,28 @@ def create_app(db_path: Path | None = None,
         them) and refuses while a job runs; once the job is claimed
         the corpus is the job's until the child lands (see
         _run_reindex) — the POST answer stays the instant 202 either
-        way."""
+        way.
+
+        A request that proved itself with the cookie needs a second
+        value. The browser sends the cookie to every port of this
+        computer, so a page served from another port can make it send
+        a request here. That page cannot read this service's answers,
+        so it never learns the second value: the page key, delivered
+        in the body of the session answer. A request with the ign in
+        the header needs no second value."""
+        if _proof(request, session) == "cookie":
+            key = request.headers.get(PAGE_KEY_HEADER)
+            if key is None or not hmac.compare_digest(
+                    key.encode("utf-8"),
+                    session.page_key.encode("ascii")):
+                raise HTTPException(
+                    status_code=403,
+                    detail="this rebuild request came with the session "
+                           "cookie but without the page key in the "
+                           "X-Askthedocs-Page-Key header. Only the page "
+                           "this service serves can carry it. Run "
+                           "`askthedocs open` and rebuild from the tab "
+                           "it opens.")
         db = _require_db(application)
         recorded = state.read_from_db(db)
         if recorded is None:
@@ -1306,8 +1832,11 @@ def create_app(db_path: Path | None = None,
             except _JobRunning as exc:
                 raise HTTPException(
                     status_code=409,
-                    detail="a rebuild is already running: poll "
-                           "GET /reindex") from exc
+                    detail="a rebuild is already running") from exc
+            except state.UnreadableSource as exc:
+                # the gate cannot judge the corpus: named, never a
+                # 500. A forced rebuild does not come through here.
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             roll = verdicts.leg_verdicts(recorded, current, repos_now)
             if not roll.drifted_legs:
                 raise HTTPException(
@@ -1321,8 +1850,7 @@ def create_app(db_path: Path | None = None,
         if not job.begin(drifted):
             raise HTTPException(
                 status_code=409,
-                detail="a rebuild is already running: poll "
-                       "GET /reindex")
+                detail="a rebuild is already running")
         gate.claim_job()
         # the confirm's own connection counts as the polling page's
         # (the done-branch check may ride it if no GET poll follows)
@@ -1332,21 +1860,21 @@ def create_app(db_path: Path | None = None,
             daemon=True, name="askthedocs-reindex").start()
         return job.out()
 
-    @application.get("/reindex", response_model=ReindexOut,
-                     summary="Reindex job state (poll target)")
+    @protected.get("/reindex", response_model=ReindexOut,
+                     summary="Reindex job state")
     def reindex_state(request: Request) -> ReindexOut:
         """What the confirmation dialog polls while a rebuild runs:
         status, duration when finished, the drift consumed, the
         carried legs, or the named failure: the served store never
         changes except on success.  Every poll also notes its
-        connection — the done-branch freshness check that follows the
-        final poll is the one connection the post-job verdict is
-        served to (see _CorpusGate)."""
+        connection so the done-branch freshness check that follows the
+        final poll can read the post-job verdict (attached event streams
+        each receive it on their terminal event; see _CorpusGate)."""
         _require_db(application)
         application.state.gate.note_poll(request.client)
         return application.state.reindex.out()
 
-    @application.get("/reindex/events",
+    @protected.get("/reindex/events",
                      response_class=StreamingResponse,
                      summary="Reindex job events (the push stream)")
     async def reindex_events(request: Request) -> StreamingResponse:
@@ -1370,37 +1898,49 @@ def create_app(db_path: Path | None = None,
             headers={"Cache-Control": "no-cache",
                      "X-Accel-Buffering": "no"})
 
-    @application.get("/switchruns/{name}", response_model=SwitchRunsOut,
-                     responses={503: {"model": ErrorResponse}},
-                     summary="Cataloged runs setting a switch)")
-    def switchruns_for(name: str = PathParam(
-            description="b2mn.dat switch name, VERBATIM: a "
-                        "source_switch citation's section; the join is "
-                        "an exact key lookup, no fuzzy matching")) \
-            -> SwitchRunsOut:
-        """The run catalog cross-reference for one switch: which
-        cataloged runs set it, to what value: read live from the
-        sibling catalog's switchsets.json artifact (request-time,
-        mtime-cached; the askthedocs build never touches ../catalog).
-        Both zero states are honest 200s: ``catalog="absent"`` when no
-        artifact exists ("catalog not built"), ``runs=[]`` when no
-        cataloged run sets the switch."""
-        try:
-            answer = application.state.switchsets.runs_for(name)
-        except ValueError as exc:
-            # artifact exists but does not parse / wrong schema —
-            # distinct from absent, and never answered with a lying
-            # "not built"
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        return SwitchRunsOut(
-            switch=answer.switch, catalog=answer.catalog,
-            runs=[SwitchRunOut(run=r.run, family=r.family, value=r.value)
-                  for r in answer.runs],
-        )
+    @protected.get("/session", response_model=SessionOut,
+                   summary="This service, for a command that reads the record")
+    def session_info(request: Request) -> SessionOut:
+        """The instance check. A command that found the runtime record
+        sends the record's ign and trusts the record only when this
+        answers 200: a dead service, another program on the same
+        port, and a refused connection all fail here. The answer needs
+        no store, so a service without an index is recognized too. It
+        also hands the page the second value for its rebuild requests;
+        that value travels only in this body."""
+        return SessionOut(
+            pid=os.getpid(), started_at=session.started_at,
+            page_key=(session.page_key
+                      if _proof(request, session) == "cookie" else None))
 
-    @application.get("/corpus", response_model=CorpusOut,
+    @protected.post("/shutdown", status_code=202,
+                    response_model=ShutdownOut,
+                    summary="Stop this service")
+    def shutdown_service(request: Request) -> ShutdownOut:
+        """Answer first, then stop the service the clean way: the same
+        path as an interrupt from the keyboard, with the record
+        removed and every event stream ended. The ign must come in the
+        header. A cookie is never enough, so no browser page can stop
+        the service. The ``stop`` command and ``open --restart`` call
+        this; they send no signal."""
+        if _proof(request, session) != "ign":
+            raise HTTPException(
+                status_code=401,
+                detail="the stop needs the ign in the X-Askthedocs-Ign "
+                       "header. A cookie is never enough.",
+                headers=_CHALLENGE)
+        if application.state.stop is None:
+            raise HTTPException(
+                status_code=500,
+                detail="this service cannot stop itself: it was not "
+                       "started through its own entry point. Stop it by "
+                       f"hand. Its process number is {os.getpid()}")
+        application.state.stop()
+        return ShutdownOut()
+
+    @protected.get("/corpus", response_model=CorpusOut,
                      responses={503: {"model": ErrorResponse}},
-                     summary="Indexed corpus: build time + repositories (")
+                     summary="Indexed corpus: build time and repositories")
     def corpus_info() -> CorpusOut:
         """What the landing's corpus line and repository modal show:
         when this store was built and every repository it holds, each
@@ -1520,14 +2060,14 @@ def create_app(db_path: Path | None = None,
             parent = name.split("/")[0]
             return heads.get(parent)
 
-        # every derived module row appears even at 0 chunks — the
+        # every derived module row appears even at 0 chunks: the
         # boundary stays visible (Sonnet-light: both files are
-        # recorded no-unit skips). Amendment: submodule
-        # pointers the corpus never scanned list TOO — pinned at
-        # their gitlink commit, LINKLESS when no public repository
-        # exists (adas answers 404, measured 2026-10-21) — MERGED
-        # into the sorted set so they take their place inside the
-        # parent's block, never appended at the bottom
+        # recorded no-unit skips). Submodule pointers the corpus
+        # never scanned list too: pinned at their gitlink commit,
+        # LINKLESS when no public repository exists (adas answers
+        # 404, measured 2026-10-21), they join the sorted set so
+        # each takes its place inside its parent's block, never
+        # appended at the bottom
         linkless = {n for n in pointers if n not in heads}
         row_names = (set(counts) | {k for k in keys if "/modules/" in k}
                      | set(heads) | set(pointers))
@@ -1544,10 +2084,14 @@ def create_app(db_path: Path | None = None,
                   for name, n in sorted(leftovers.items())]
         return CorpusOut(built_at=built_at, repos=repos)
 
+    # every route that carries index content or state, behind the one
+    # check (see require_ign)
+    application.include_router(protected)
+
     # optional web-client mount — AFTER the API routes so
     # /search, /chunk and /status keep precedence; html=True serves
     # index.html at "/".  Mounts are not part of the OpenAPI schema,
-    # so /openapi.json still documents exactly the three API routes.
+    # so /openapi.json still documents exactly the API routes.
     if static_dir is not None:
         application.mount("/", StaticFiles(directory=str(static_dir),
                                            html=True), name="web")
@@ -1555,38 +2099,145 @@ def create_app(db_path: Path | None = None,
     return application
 
 
-# module-level app for ``uvicorn askthedocs.service:app``
-app = create_app()
+# The application object, for anything that asks this module for
+# ``app`` by name.  It is built at the first use and then kept, so a
+# process builds one application however many times it asks; importing
+# the module builds none and prints nothing.  A service is started by
+# ``askthedocs open`` or by ``python -m askthedocs.service``: those
+# choose the port, write the record, and know how to stop.  Started
+# any other way, the service refuses every request that carries index
+# content or state, because nobody can learn its ign.
+_app_lock = threading.Lock()
+
+
+def __getattr__(name: str) -> FastAPI:
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    with _app_lock:
+        if "app" not in globals():
+            globals()["app"] = create_app()
+        return globals()["app"]
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry: ``python -m askthedocs.service [--db PATH] [--host --port]``
-    — boot the service with uvicorn on 127.0.0.1:8000.  Kept beside the
-    app so the runbook needs no uvicorn import-path knowledge."""
+    """Entry point of ``python -m askthedocs.service``: choose the
+    port, write the record, and serve until a stop. Returns the
+    process's exit code: 0 after a clean stop, 1 when the service
+    could not start, 3 when the server gave up during its start."""
     import argparse
 
     import uvicorn
 
     ap = argparse.ArgumentParser(
         prog="askthedocs.service",
-        description="FastAPI service over the chunk store")
+        description="The askthedocs web service on the chunk store. "
+                    "The usual way to start it is `askthedocs open`.")
     ap.add_argument("--db", type=Path, default=None,
-                    help="chunk store to serve (default: the discovery "
-                         "ladder: ASKTHEDOCS_DB env, the "
+                    help="chunk store to serve (default: the read "
+                         "order: ASKTHEDOCS_DB env, the "
                          "./askthedocs-db/ launch-dir artifact, the "
                          "index home, ~/.local/share/askthedocs/ unless "
                          "ASKTHEDOCS_HOME moves it)")
     ap.add_argument("--static", type=Path, default=None,
                     help="optional web-client directory to mount "
-                         "at / (api-mode build; default: ASKTHEDOCS_STATIC "
+                         "at / (a built client; default: ASKTHEDOCS_STATIC "
                          "env or API routes only)")
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--port", type=int, default=runtime.DEFAULT_PORT,
+                    help="first port to try (default: 18400). When "
+                         "another program holds it, the next one is "
+                         "taken, and the start says so")
+    ap.add_argument("--idle-timeout", type=float,
+                    default=runtime.DEFAULT_IDLE_TIMEOUT, metavar="SECONDS",
+                    help="stop after this many seconds without a request "
+                         "the user caused (default: 14400, four hours); "
+                         "0 never stops")
     args = ap.parse_args(argv)
-    _startup_verdict(args.db)
-    server_app = create_app(args.db, static_dir=args.static)
-    uvicorn.run(server_app, host=args.host, port=args.port, log_level="info")
-    return 0
+    if args.idle_timeout < 0:
+        print("askthedocs service: --idle-timeout must be 0 or more",
+              file=sys.stderr)
+        return 1
+
+    # 1. the port. Binding is the test, so the port that was bound is
+    # the port served.
+    try:
+        sock = runtime.bind_port(args.host, args.port)
+    except (runtime.PortsTaken, OSError) as exc:
+        print(f"askthedocs service: {exc}", file=sys.stderr)
+        return 1
+    port = sock.getsockname()[1]
+    if args.port != 0 and port != args.port:
+        # port 0 asks the system for any free port: nobody held it, so
+        # there is nothing to report. The next line names the port.
+        print(f"PORT {args.port} IS TAKEN. This service serves on "
+              f"{port} instead.", flush=True)
+
+    # 2. the record, before the first request. It tells `askthedocs
+    # open` and `askthedocs stop` where this service is and what its
+    # ign is. Without it the service is of no use, so it refuses to
+    # start.
+    ign = runtime.new_secret()
+    start_tag = (os.environ.get(runtime.START_TAG_ENV)
+                 or runtime.new_secret(16).hex())
+    record = {"address": args.host, "port": port, "pid": os.getpid(),
+              "hostname": socket.gethostname(),
+              "ign": ign.hex(), "start_tag": start_tag,
+              "started_at": _utcnow()}
+    path = runtime.record_path()
+    try:
+        runtime.write_record(path, record)
+    except OSError as exc:
+        sock.close()
+        print(f"askthedocs service: the runtime record cannot be "
+              f"written ({path}): {exc}. The record tells `askthedocs "
+              f"open` and `askthedocs stop` where this service is, so "
+              f"the service does not start.", file=sys.stderr)
+        return 1
+
+    server = None
+    application = None
+    try:
+        application = create_app(args.db, static_dir=args.static, ign=ign,
+                                 idle_timeout=args.idle_timeout,
+                                 record_path=path, start_tag=start_tag,
+                                 port=port)
+        application.state.startup_verdict_db = args.db
+        application.state.run_startup_verdict = True
+        server = uvicorn.Server(uvicorn.Config(
+            application, log_level="info", log_config=_log_config(),
+            # the backstop: a request still in flight at a stop may take
+            # seconds on a slow file system (a freshness check does), and
+            # a shorter limit cuts it and writes an error to the log
+            timeout_graceful_shutdown=10))
+        application.state.server = server
+        application.state.stop = lambda: setattr(server, "should_exit", True)
+        url = runtime.base_url(record)
+        print(f"askthedocs service: {url}", flush=True)
+        if not os.environ.get(runtime.START_TAG_ENV):
+            # started by hand: the person at the terminal is the only one
+            # who can open the page, so the address with the ign is theirs
+            print(f"open this address in a browser: "
+                  f"{url}?{runtime.IGN_PARAM}={record['ign']}", flush=True)
+        # 3. serve on the bound socket until the server stops
+        server.run(sockets=[sock])
+    except KeyboardInterrupt:
+        # Ctrl+C: the server has already stopped cleanly; the
+        # interrupt is raised again on the way out and ends here
+        pass
+    finally:
+        # the server's own shutdown step removes the record; this is
+        # the same removal for a start that failed on the way
+        try:
+            sock.close()
+        except OSError:
+            pass
+        already_attempted = (
+            application is not None
+            and getattr(application.state, "record_cleanup_attempted", False)
+        )
+        runtime.remove_record(path, start_tag, quiet=already_attempted)
+        runtime.remove_redirect(start_tag, folder=path.parent)
+    return 0 if (server is not None and server.started) else 3
 
 
 def _startup_verdict(db_path: Path | None) -> None:
@@ -1595,27 +2246,35 @@ def _startup_verdict(db_path: Path | None) -> None:
     or missing store, or a slow disk, must never block the boot."""
     from askthedocs import locate
     try:
-        db = locate.resolve_db(db_path)  # explicit --db honored
+        try:
+            db = locate.resolve_db(db_path)  # explicit --db honored
+        except FileNotFoundError:
+            print("corpus freshness: skipped (no index yet)", flush=True)
+            return
         recorded = state.read_from_db(db)
         if recorded is None:
             print("corpus freshness: unknown; no build manifest in the "
-                  "store")
+                  "store", flush=True)
             return
         try:
             report = floor.check_floor(share=locate.index_home())
         except floor.FloorError:
-            print("corpus freshness: skipped (no SOLPS-ITER checkout on "
-                  "the discovery ladder); the index is complete as "
-                  "built; every leg is carried")
+            print("corpus freshness: skipped (no SOLPS-ITER checkout "
+                  "found); the index is complete as built; every leg "
+                  "is carried", flush=True)
             return
         repos = {floor.ITER_REPO: report.iter_path}
         for name in floor.OPTIONAL_REPOS:
             repos[name] = report.root / name
-        roll = verdicts.leg_verdicts(recorded, state.current_inputs(repos),
-                                     repos)
-        print(f"corpus freshness: {roll.summary()}")
+        try:
+            current = state.current_inputs(repos)
+        except state.UnreadableSource as exc:
+            print(f"corpus freshness: {exc}", flush=True)
+            return
+        roll = verdicts.leg_verdicts(recorded, current, repos)
+        print(f"corpus freshness: {roll.summary()}", flush=True)
     except Exception as exc:  # noqa: BLE001 — the boot must survive
-        print(f"corpus freshness: skipped ({exc})")
+        print(f"corpus freshness: skipped ({exc})", flush=True)
 
 
 if __name__ == "__main__":

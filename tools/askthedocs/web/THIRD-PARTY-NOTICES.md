@@ -1,14 +1,14 @@
-# Third-party notices — askthedocs web client
+# Third-party notices: askthedocs web client
 
-The certified web build (web/build) embeds third-party assets and
-runtime code. Their licenses travel here, alongside the package's
-own EUPL-1.1 grant (LICENSE.md).
+The certified web client (the packaged copy under src/askthedocs/web)
+embeds third-party assets and runtime code. Their licenses travel
+here, alongside the package's own EUPL-1.1 grant (LICENSE.md).
 
 ## Fonts (bundled as .woff/.woff2 in the certified build)
 
 Shipped via the @fontsource packages, under the SIL Open Font
 License 1.1 texts below. The OFL permits bundling and redistribution
-of these font files; the fonts themselves — and their copyright —
+of these font files; the fonts themselves, and their copyright,
 remain with their authors.
 
 ### Sora
@@ -302,8 +302,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## JavaScript runtime (bundled by the certified build)
 
-The minified application bundle in web/build contains runtime code
-from the Svelte toolchain, distributed under the MIT license:
+The minified application bundle in the packaged copy contains runtime
+code from the Svelte toolchain, distributed under the MIT license:
 
 ### Svelte (MIT)
 
@@ -324,5 +324,14 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ### Vite (MIT)
+
+Copyright (c) 2019-present, VoidZero Inc. and Vite contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 

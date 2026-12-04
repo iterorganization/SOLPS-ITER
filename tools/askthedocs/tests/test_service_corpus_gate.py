@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from askthedocs import service
 from askthedocs.setup import run_setup
-from tests.conftest import make_indexable_checkout
+from tests.conftest import make_indexable_checkout, service_client
 
 
 def _built(tmp_path: Path) -> tuple[TestClient, object]:
@@ -27,7 +27,7 @@ def _built(tmp_path: Path) -> tuple[TestClient, object]:
     run_setup(root / "SOLPS-ITER", share=share, install_icon=False)
     repos = {"SOLPS-ITER": root / "SOLPS-ITER"}
     app = service.create_app(db_path=share / "askthedocs.db", repos=repos)
-    return TestClient(app), app
+    return service_client(app), app
 
 
 def _drain(client: TestClient) -> dict:
@@ -134,7 +134,7 @@ def test_concurrent_status_checks_share_one_hash(tmp_path, monkeypatch):
     codes: list[int] = []
 
     def check() -> None:
-        codes.append(TestClient(app).get("/status").status_code)
+        codes.append(service_client(app).get("/status").status_code)
 
     threads = [threading.Thread(target=check) for _ in range(2)]
     for t in threads:
@@ -173,7 +173,7 @@ def test_the_check_after_a_rebuild_is_answered_from_the_rebuild_itself(
 
 
 def test_the_post_job_verdict_serves_only_the_polling_connection():
-    # the connection rule (owner-ruled after the race was proven
+    # the connection rule (set after the race was proven
     # live): the done-branch check rides the polling page's socket,
     # a reloaded page asks from a NEW one - so a done-branch check
     # cancelled by that reload can never leak its "current" into the

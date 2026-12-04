@@ -1,4 +1,4 @@
-# local dev conveniences — never ship
+# local dev conveniences: never ship
 .venv/
 SOLPS-ITER
 __pycache__/

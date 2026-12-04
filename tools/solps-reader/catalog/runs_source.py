@@ -3,26 +3,28 @@
 
 The manifest builder and the CLI's ``catalog build``
 all find the runs tree through THIS module — never a private walk —
-so the same command behaves the same on every machine (the retired
-single-machine symlink bridge is gone; nothing resolves through a
-pointer that exists on one machine only).
+so the same command behaves the same on every machine: nothing
+resolves through a pointer that exists on one machine only.
 
 Ladder, first match wins:
 
 1. an explicit path handed by the caller (``--runs``); must be an
    existing directory — the caller is trusted to point at a runs
    root (a directory whose subdirectories are run families);
-2. the per-user share — ``~/.local/share/solps_reader/runs/examples``
-   — where fetched bulk seats (the placement doctrine: generated and
+2. ``$SOLPS_READER_HOME/runs/examples`` when that variable names a
+   private home for the catalog (a home set up by a test or a second
+   install is looked at before the per-user share);
+3. the per-user share — ``~/.local/share/solps_reader/runs/examples``
+   where fetched bulk lives (the placement doctrine: generated and
    fetched data lands in the share, never the checkout);
-3. the SOLPS-ITER checkout the floor ladder resolves, its
+4. the SOLPS-ITER checkout the floor ladder resolves, its
    ``runs/examples`` (the checkout-beside shape; the floor's own ladder —
-   ``$ASKTHEDOCS_REPOS_ROOT``, launch parents, the recorded root,
+   ``$SOLPS_REPOS_ROOT``, launch parents, the recorded root,
    ``~/SOLPS-ITER`` — does the finding, one checkout-resolution
    definition for both packages).
 
 No rung answering raises :class:`RunsError` naming every rung tried
-and the remedy (pass ``--runs``, seat data in the share, or stand a
+and the remedy (pass ``--runs``, put run data in the share, or stand a
 checkout the floor ladder can find).
 """
 from __future__ import annotations
@@ -34,7 +36,7 @@ from solps_reader import floor
 from solps_reader import catalog_sources
 from solps_reader.floor import _package_share
 
-#: run data seats under the share as ``runs/examples`` — mirroring
+#: run data lives under the share as ``runs/examples``, mirroring
 #: the checkout's own layout so every consumer sees one shape
 SHARE_RUNS = ("runs", "examples")
 
@@ -48,8 +50,9 @@ def resolve_examples(
     env: dict[str, str] | None = None,
     home: Path | None = None,
     cwd: Path | None = None,
+    catalog_root: Path | None = None,
 ) -> tuple[Path, str]:
-    """Return ``(runs_root, rung)`` — the root whose subdirectories
+    """Return ``(runs_root, rung)``: the root whose subdirectories
     are run families, and which ladder rung answered."""
     env = dict(os.environ) if env is None else dict(env)
     home = Path.home() if home is None else Path(home)
@@ -65,21 +68,43 @@ def resolve_examples(
             "a runs root: a directory whose subdirectories are run "
             "families)")
 
+    root_override = (
+        Path(catalog_root).expanduser()
+        if catalog_root is not None
+        else catalog_sources._catalog_root_override
+    )
+    if root_override is not None:
+        redirected = root_override.joinpath(*SHARE_RUNS)
+        if redirected.is_dir():
+            return redirected, f"--home ({redirected})"
+        tried.append(
+            f"--home ({redirected}) has no runs/examples")
+    else:
+        home_override = env.get(catalog_sources.CATALOG_HOME_ENV)
+        if home_override:
+            redirected = Path(home_override).expanduser().joinpath(*SHARE_RUNS)
+            if redirected.is_dir():
+                return redirected, f"${catalog_sources.CATALOG_HOME_ENV} ({redirected})"
+            tried.append(
+                f"${catalog_sources.CATALOG_HOME_ENV} ({redirected}) has no "
+                "runs/examples")
+
     share = _package_share(home).joinpath(*SHARE_RUNS)
     if share.is_dir():
         return share, f"the per-user share ({share})"
 
     try:
         _root, iter_path, via = floor.discover(
-            env=env, home=home, cwd=cwd)
+            env=env, home=home, cwd=cwd,
+            share=catalog_sources.floor_share(home, env=env))
     except floor.FloorError as exc:
-        tried.append(f"the floor ladder (no checkout found): {exc}")
+        tried.append(f"the search for a checkout (none found): {exc}")
     else:
         examples = iter_path / "runs" / "examples"
         if examples.is_dir():
-            return examples, f"the checkout the floor ladder resolved ({via})"
+            return examples, f"the checkout the search found ({via})"
         tried.append(
-            f"the checkout the floor ladder resolved ({via}) has no "
+            f"the checkout the search found ({via}) has no "
             f"runs/examples under {iter_path}")
 
     raise RunsError(_stop(tried))
@@ -87,14 +112,17 @@ def resolve_examples(
 
 def _stop(tried: list[str]) -> str:
     lines = [
-        "error: no runs tree found: every rung of the ladder was tried:"]
+        "error: no runs tree found: every place was tried:"]
     if tried:
         lines += [f"  - {t}" for t in tried]
     lines += [
-        "  - the per-user share runs/examples (fetched data seats there)",
-        "remedy: pass --runs <path>, seat run data in the share, or stand",
-        "a SOLPS-ITER checkout the floor ladder can find (the package",
-        "README, 'The catalog in depth')",
+        f"  - ${catalog_sources.CATALOG_HOME_ENV}/runs/examples (when "
+        "that variable names a private home)",
+        "  - the per-user share runs/examples (fetched runs go there)",
+        "remedy: pass --runs <path>, put run data in the share, or use",
+        "a SOLPS-ITER checkout the tools can find (the manual",
+        "'The catalog in depth'). To see a catalog built from",
+        "synthetic runs first: 'solps-reader catalog gallery'",
     ]
     return "\n".join(lines)
 
@@ -121,6 +149,7 @@ def resolve_groups(
     home: Path | None = None,
     cwd: Path | None = None,
     sources_file: Path | None = None,
+    catalog_root: Path | None = None,
 ) -> list[dict]:
     # (sources_file: the CLI hands its resolved sources path down so
     # builder subprocesses never guess a home)
@@ -193,7 +222,8 @@ def resolve_groups(
     if include_examples:
         try:
             ex_path, rung = resolve_examples(
-                None, env=env, home=home, cwd=cwd)
+                None, env=env, home=home, cwd=cwd,
+                catalog_root=catalog_root)
         except RunsError as exc:
             if not groups:
                 raise          # no user groups at all: the ladder's own
@@ -226,6 +256,7 @@ def _groups_stop(groups: list[dict]) -> str:
         "remedy: 'solps-reader catalog add <path>' your runs folders ",
         "('catalog list' shows them), or pass --runs <path>; a runs ",
         "root's subdirectories are run families carrying solver ",
-        "outputs (the package README, 'The catalog in depth')",
+        "outputs (the manual, 'The catalog in depth'). To see a catalog ",
+        "built from synthetic runs first: 'solps-reader catalog gallery'",
     ]
     return "\n".join(lines)

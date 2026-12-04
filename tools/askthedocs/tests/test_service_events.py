@@ -19,7 +19,8 @@ from fastapi.testclient import TestClient
 
 from askthedocs import service
 from askthedocs.setup import run_setup
-from tests.conftest import make_indexable_checkout
+from tests.conftest import (NO_STREAM_ON_310, make_indexable_checkout,
+                            service_client)
 
 
 # a stub rebuild child speaking the real child's wire protocol with a
@@ -64,7 +65,7 @@ def _built(tmp_path: Path) -> tuple[TestClient, object]:
     run_setup(root / "SOLPS-ITER", share=share, install_icon=False)
     repos = {"SOLPS-ITER": root / "SOLPS-ITER"}
     app = service.create_app(db_path=share / "askthedocs.db", repos=repos)
-    return TestClient(app), app
+    return service_client(app), app
 
 
 def _scripted_child(monkeypatch, tmp_path: Path, frames: list[list[str]],
@@ -144,9 +145,10 @@ def _apply(state: list[str], delta: dict) -> list[str]:
 
 _POLL_SHAPE = {"status", "started_at", "finished_at", "duration_s",
                "error", "chunks_total", "db_sha256_8", "carried_legs",
-               "skipped_sources", "drifted_legs", "frame"}
+               "skipped_sources", "drifted_legs", "update_notice", "frame"}
 
 
+@NO_STREAM_ON_310
 def test_snapshot_then_deltas_then_terminal_and_the_diff_is_exact(
         tmp_path, monkeypatch):
     client, app = _built(tmp_path)
@@ -267,6 +269,7 @@ def test_reconnect_at_a_settled_slot_answers_the_terminal_again(
             next(lines)
 
 
+@NO_STREAM_ON_310
 def test_an_idle_stream_keeps_alive_on_comments(tmp_path, monkeypatch):
     client, app = _built(tmp_path)
     monkeypatch.setattr(service, "_EVENT_KEEPALIVE_S", 0.2)
@@ -287,6 +290,7 @@ def test_an_idle_stream_keeps_alive_on_comments(tmp_path, monkeypatch):
         assert comments >= 2, "no keepalive comments on an idle stream"
 
 
+@NO_STREAM_ON_310
 def test_two_streams_one_job_and_one_verdict(tmp_path, monkeypatch):
     client, app = _built(tmp_path)
     frames = _FRAMES[:2]
@@ -325,11 +329,13 @@ def test_two_streams_one_job_and_one_verdict(tmp_path, monkeypatch):
         strip = [{k: v for k, v in t.items() if k != "verdict"}
                  for t in terminals]
         assert strip[0] == strip[1]
-        # and the post-job verdict is served ONCE, to exactly one
-        # connection (the once-only rule, unchanged under push)
-        assert sum(v is not None for v in verdicts) == 1
+        # both open tabs watched the job, so both receive the post-job
+        # verdict on their terminal event
+        assert all(v is not None and v["status"] == "current"
+                   for v in verdicts), verdicts
 
 
+@NO_STREAM_ON_310
 def test_the_stream_refuses_like_the_poll_and_stands_beside_it(
         tmp_path, monkeypatch):
     # no store anywhere: the stream answers the same named 503 the
@@ -337,12 +343,12 @@ def test_the_stream_refuses_like_the_poll_and_stands_beside_it(
     def none_found():
         raise FileNotFoundError("no store anywhere")
     monkeypatch.setattr(service.locate, "resolve_db", none_found)
-    gone = TestClient(service.create_app(repos={}))
+    gone = service_client(service.create_app(repos={}))
     assert gone.get("/reindex/events").status_code == 503
     # an explicit-but-absent store: the stream follows the poll's own
     # semantics - GET /reindex answers idle because it never touches
     # the db, and so does the stream
-    absent = TestClient(service.create_app(
+    absent = service_client(service.create_app(
         db_path=tmp_path / "absent.db", repos={}))
     with absent.stream("GET", "/reindex/events") as response:
         name, payload = _read_event(response.iter_lines())
@@ -362,3 +368,446 @@ def test_the_stream_refuses_like_the_poll_and_stands_beside_it(
         time.sleep(0.1)
     assert set(job) == _POLL_SHAPE
     assert job["status"] == "running" and job["frame"] in _FRAMES
+
+
+# ---------------------------------------- the display's thread
+# The frame file is written atomically, and a write that fails leaves
+# no temporary file.  When the display's thread dies (a home that
+# fills during the once-a-second frame write), it says so in one line:
+# the child's error stream, the result record, the service log.
+
+def test_a_frame_write_that_fails_leaves_no_temporary_file(tmp_path, monkeypatch):
+    from askthedocs import reindexjob
+
+    def no_room(self, data, *args, **kw):
+        # half the document lands, then the disk is full
+        with open(self, "w", encoding="utf-8") as handle:
+            handle.write(data[: len(data) // 2])
+        raise OSError(28, "No space left on device", str(self))
+
+    monkeypatch.setattr(Path, "write_text", no_room)
+    with pytest.raises(OSError):
+        reindexjob.write_json_atomic(tmp_path / ".reindex-frame.json", ["a"])
+    assert list(tmp_path.iterdir()) == []
+
+
+def _failing_frame_writes(monkeypatch, fail_in_main_thread: bool = False):
+    """write_json_atomic as the child sees it when the home fills: the
+    FRAME file cannot be written (the result record still can)."""
+    import threading
+    from askthedocs import reindexjob
+    real = reindexjob.write_json_atomic
+
+    def flaky(path, document):
+        if path.name == ".reindex-frame.json" and (
+                fail_in_main_thread
+                or threading.current_thread() is not threading.main_thread()):
+            raise OSError(28, "No space left on device", str(path))
+        return real(path, document)
+
+    monkeypatch.setattr(reindexjob, "write_json_atomic", flaky)
+
+
+def test_the_display_thread_says_one_line_when_it_dies(tmp_path, monkeypatch, capfd):
+    import threading
+    from askthedocs import reindexjob
+    from askthedocs.progress import Progress
+
+    _failing_frame_writes(monkeypatch)
+    # called as the child calls it, in a thread of its own
+    thread = threading.Thread(
+        target=reindexjob._stream_frames,
+        args=(Progress(capture=True), tmp_path / ".reindex-frame.json",
+              threading.Event()),
+        daemon=True)
+    thread.start()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    err = capfd.readouterr().err
+    assert len([ln for ln in err.splitlines() if ln.strip()]) == 1, err
+    assert err.startswith("the progress display of the rebuild stopped "
+                          "(No space left on device); the build goes on "
+                          "and its result record says how it ended"), err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_result_record_carries_the_line_of_a_dead_display_thread(
+        tmp_path, monkeypatch, capfd):
+    import json
+    import time
+    from askthedocs import reindexjob
+
+    _failing_frame_writes(monkeypatch)
+
+    def quick_build(repos, *, bar, build_dir, final_dir, carry_from, **kw):
+        time.sleep(1.5)  # long enough for the thread to try the frame
+        return ({"chunks": {"total": 1, "per_cluster": {}, "per_source": {}},
+                 "sources": {"extracted": [], "failed": []}}, None)
+
+    monkeypatch.setattr(reindexjob.setup_mod, "run_index_build", quick_build)
+    frame, result = tmp_path / ".reindex-frame.json", tmp_path / ".reindex-result.json"
+    rc = reindexjob.main([
+        "--leg", f"SOLPS-ITER={tmp_path / 'SOLPS-ITER'}",
+        "--final-dir", str(tmp_path),
+        "--frame-file", str(frame), "--result-file", str(result)])
+    assert rc == 0
+    record = json.loads(result.read_text(encoding="utf-8"))
+    assert record["ok"] is True
+    assert record["stream_error"].startswith(
+        "the progress display of the rebuild stopped"), record
+    assert "the progress display of the rebuild stopped" in capfd.readouterr().err
+    # the closing frame landed (the main thread's write is not affected)
+    assert json.loads(frame.read_text(encoding="utf-8")) == []
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_a_killed_child_is_reported_by_its_own_end_never_by_an_earlier_run(
+        tmp_path, monkeypatch):
+    """The result record of an earlier run is removed before a child
+    starts: a child that a kill ends writes no record, and the job
+    reports the exit code, not the error of the run before."""
+    import json
+    db_path = tmp_path / "askthedocs.db"
+    db_path.write_bytes(b"not a db")
+    result_file = tmp_path / ".reindex-result.json"
+    result_file.write_text(json.dumps(
+        {"ok": False, "error": "OLD FAILURE: a pathological PDF",
+         "duration_s": 1}))
+    stub = [sys.executable, "-c",
+            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub)
+    job = service._ReindexJob()
+    assert job.begin(["SOLPS-ITER"])
+    gate = service._CorpusGate()
+    gate.claim_job()
+    service._run_reindex(job, db_path, {"SOLPS-ITER": tmp_path}, gate)
+    assert job.status == "failed"
+    error = job.error or ""
+    assert "exited with code -9" in error, error
+    assert "OLD FAILURE" not in error, error
+    assert not result_file.exists()
+
+
+def test_the_service_log_names_a_display_thread_that_died_in_the_child(
+        tmp_path, monkeypatch, caplog):
+    import logging
+    line = ("the progress display of the rebuild stopped (No space left "
+            "on device); the build goes on and its result record says "
+            "how it ended")
+    stub = [sys.executable, "-c",
+            "import json, sys\n"
+            "json.dump({'ok': True, 'stream_error': sys.argv[1]},\n"
+            "          open(sys.argv[2], 'w'))\n",
+            line, str(tmp_path / ".reindex-result.json")]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub)
+    db_path = tmp_path / "askthedocs.db"
+    db_path.write_bytes(b"not a db")
+    job = service._ReindexJob()
+    assert job.begin(["SOLPS-ITER"])
+    gate = service._CorpusGate()
+    gate.claim_job()
+    with caplog.at_level(logging.INFO, logger="askthedocs.service"):
+        service._run_reindex(job, db_path, {"SOLPS-ITER": tmp_path}, gate)
+    assert job.status == "done", job.error
+    said = [r.getMessage() for r in caplog.records
+            if "the progress display of the rebuild stopped" in r.getMessage()]
+    assert said == [line], [r.getMessage() for r in caplog.records]
+
+
+def test_an_unwritable_store_folder_fails_the_job_and_releases_the_gate(
+        tmp_path, monkeypatch):
+    """An OSError before the child starts (read-only or full index
+    folder at the frame reset) ends the job as failed with one clean
+    sentence and releases the gate so the service stays responsive."""
+    import errno
+    import threading
+
+    def boom(*_a, **_k):
+        raise PermissionError(errno.EACCES, "Permission denied",
+                              str(tmp_path / ".reindex-frame.json"))
+
+    monkeypatch.setattr(service, "write_json_atomic", boom)
+    db_path = tmp_path / "askthedocs.db"
+    db_path.write_bytes(b"not a db")
+    job = service._ReindexJob()
+    assert job.begin(["SOLPS-ITER"])
+    gate = service._CorpusGate()
+    gate.claim_job()
+    uncaught: list[BaseException] = []
+
+    def runner():
+        try:
+            service._run_reindex(job, db_path, {"SOLPS-ITER": tmp_path}, gate)
+        except BaseException as exc:  # noqa: BLE001
+            uncaught.append(exc)
+
+    t = threading.Thread(target=runner)
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert uncaught == [], uncaught
+    assert job.status == "failed", job.status
+    assert not gate.job_running()
+    assert "Permission denied" in (job.error or ""), job.error
+    # a second job can now start (not permanently locked at 409)
+    assert job.begin(["SOLPS-ITER"])
+
+
+def test_reindexjob_guards_result_and_frame_writes_against_oserror(
+        tmp_path, monkeypatch, capfd):
+    """When the home is full or read-only, reindexjob.main never dumps a
+    traceback writing the result or closing frame: it prints one clean
+    line and returns the right exit code (1 on failed build, 0 when the
+    swap already landed)."""
+    import errno
+    from askthedocs import reindexjob
+
+    def fail_write(*_a, **_k):
+        raise PermissionError(errno.EACCES, "Permission denied",
+                              str(tmp_path / ".reindex-result.json"))
+
+    monkeypatch.setattr(reindexjob, "write_json_atomic", fail_write)
+    frame = tmp_path / ".reindex-frame.json"
+    result = tmp_path / ".reindex-result.json"
+
+    # Failure path: build fails AND result_file cannot be written -> rc 1,
+    # clean one-line failure on stderr, no traceback.
+    def fail_build(*_a, **_k):
+        raise RuntimeError(
+            "error: the index build stopped: Permission denied at /ro; "
+            "the previous index stands unchanged")
+
+    monkeypatch.setattr(reindexjob.setup_mod, "run_index_build", fail_build)
+    rc_fail = reindexjob.main([
+        "--leg", f"SOLPS-ITER={tmp_path / 'SOLPS-ITER'}",
+        "--final-dir", str(tmp_path),
+        "--frame-file", str(frame), "--result-file", str(result)])
+    err_fail = capfd.readouterr().err
+    assert rc_fail == 1
+    assert "Traceback" not in err_fail, err_fail
+    assert "the index build stopped: Permission denied" in err_fail, err_fail
+
+    # Success path: build succeeds, frame/result write fails -> rc 0,
+    # clean one-line note on stderr, no traceback.
+    def ok_build(*_a, **_k):
+        return ({"chunks": {"total": 1, "per_cluster": {}, "per_source": {}},
+                 "sources": {"extracted": [], "failed": []}}, None)
+
+    monkeypatch.setattr(reindexjob.setup_mod, "run_index_build", ok_build)
+    rc_ok = reindexjob.main([
+        "--leg", f"SOLPS-ITER={tmp_path / 'SOLPS-ITER'}",
+        "--final-dir", str(tmp_path),
+        "--frame-file", str(frame), "--result-file", str(result)])
+    err_ok = capfd.readouterr().err
+    assert rc_ok == 0
+    assert "Traceback" not in err_ok, err_ok
+    assert "Permission denied" in err_ok, err_ok
+
+
+def test_failed_reindex_cleans_up_child_output_files(tmp_path, monkeypatch):
+    """Even when a rebuild child fails, .reindex-child.out and .err are
+    removed after the failure message is captured."""
+    stub = [sys.executable, "-c",
+            "import sys; print('out-line'); "
+            "print('child boom', file=sys.stderr); sys.exit(2)"]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub)
+    db_path = tmp_path / "askthedocs.db"
+    db_path.write_bytes(b"not a db")
+    job = service._ReindexJob()
+    assert job.begin(["SOLPS-ITER"])
+    gate = service._CorpusGate()
+    gate.claim_job()
+    service._run_reindex(job, db_path, {"SOLPS-ITER": tmp_path}, gate)
+    assert job.status == "failed"
+    assert "child boom" in (job.error or ""), job.error
+    assert not (tmp_path / ".reindex-child.out").exists()
+    assert not (tmp_path / ".reindex-child.err").exists()
+
+
+def test_two_distinct_stream_peers_both_receive_verdict_and_locked_fail():
+    """Two tabs on different sockets both receive the post-job verdict
+    without wiping it for each other, and _ReindexJob.fail/out never
+    exposes status='failed' with error=None."""
+    gate = service._CorpusGate()
+    out = service.StatusOut(
+        status="current", build_corpus_state="a", current_corpus_state="a",
+        build_sources=1, build_by_kind={"corpus": 1},
+        drift=service.DriftOut(new=[], changed=[], removed=[]))
+    tab1, tab2 = ("127.0.0.1", 51001), ("127.0.0.1", 51002)
+    gate.note_stream(tab1)
+    gate.note_stream(tab2)
+    gate.stash_verdict(out)
+    v1 = gate.take_verdict(tab1)
+    v2 = gate.take_verdict(tab2)
+    assert v1 is not None and v1.status == "current"
+    assert v2 is not None and v2.status == "current"
+    # a new job clears any leftover verdict
+    gate.claim_job()
+    assert gate.take_verdict(tab1) is None
+
+    # concurrent reader never sees status='failed' with error=None
+    import threading
+    job = service._ReindexJob()
+    saw_torn: list[str] = []
+    stop = threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            snap = job.out(frame=[])
+            if snap.status == "failed" and snap.error is None:
+                saw_torn.append("failed without error")
+            if snap.status == "done" and snap.chunks_total is None:
+                saw_torn.append("done without chunks_total")
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        for _ in range(200):
+            job.begin(["SOLPS-ITER"])
+            job.fail("disk full")
+            job.begin(["SOLPS-ITER"])
+            job.finish({"chunks": {"total": 7}, "db_sha256": "abcd1234"})
+    finally:
+        stop.set()
+        t.join(timeout=5)
+    assert saw_torn == []
+
+
+def test_reindex_releases_gate_once_before_status_flip_on_every_path(
+        tmp_path, monkeypatch):
+    """Every exit path of _run_reindex releases the gate exactly once
+    before flipping the job status, so a new job claimed at the flip is
+    never released by the ending thread."""
+    db_path = tmp_path / "askthedocs.db"
+    db_path.write_bytes(b"not a db")
+    repos = {"SOLPS-ITER": tmp_path}
+
+    # 1. Ordinary success: released once, next job can claim and stays held
+    stub_ok = [sys.executable, "-c",
+               "import json, sys\n"
+               "json.dump({'ok': True, 'chunks': {'total': 1}}, "
+               "open(sys.argv[1], 'w'))\n",
+               str(tmp_path / ".reindex-result.json")]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub_ok)
+    gate = service._CorpusGate()
+    releases = 0
+    real_release = gate.release_job
+
+    def count_release():
+        nonlocal releases
+        releases += 1
+        real_release()
+
+    gate.release_job = count_release  # type: ignore[method-assign]
+    job = service._ReindexJob()
+    assert job.begin(["SOLPS-ITER"])
+    gate.claim_job()
+    orig_finish = job.finish
+
+    def finish_and_reclaim(rec):
+        assert not gate.job_running()
+        orig_finish(rec)
+        gate.claim_job()
+
+    job.finish = finish_and_reclaim  # type: ignore[method-assign]
+    service._run_reindex(job, db_path, repos, gate)
+    assert releases == 1
+    assert gate.job_running()
+    real_release()
+    assert not gate.job_running()
+
+    # 2. Child failed: released once before job.fail, reclaim survives
+    stub_fail = [sys.executable, "-c", "import sys; sys.exit(7)"]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub_fail)
+    for label, setup_patch in [
+        ("child-failed", None),
+        ("oserror", ("subprocess", OSError("spawn failed"))),
+        ("exception", ("frame", RuntimeError("unexpected boom"))),
+    ]:
+        gate2 = service._CorpusGate()
+        rel_n = 0
+        real_rel2 = gate2.release_job
+
+        def count_rel2():
+            nonlocal rel_n
+            rel_n += 1
+            real_rel2()
+
+        gate2.release_job = count_rel2  # type: ignore[method-assign]
+        job2 = service._ReindexJob()
+        assert job2.begin(["SOLPS-ITER"])
+        gate2.claim_job()
+        orig_fail = job2.fail
+
+        def fail_and_reclaim(msg, _orig=orig_fail, _g=gate2):
+            assert not _g.job_running()
+            _orig(msg)
+            _g.claim_job()
+
+        job2.fail = fail_and_reclaim  # type: ignore[method-assign]
+        with monkeypatch.context() as mp:
+            if setup_patch and setup_patch[0] == "subprocess":
+                def boom_popen(*_a, **_k):
+                    raise setup_patch[1]
+                mp.setattr(service.subprocess, "Popen", boom_popen)
+            elif setup_patch and setup_patch[0] == "frame":
+                def boom_frame(*_a, **_k):
+                    raise setup_patch[1]
+                mp.setattr(service, "write_json_atomic", boom_frame)
+            service._run_reindex(job2, db_path, repos, gate2)
+        assert rel_n == 1, label
+        assert gate2.job_running(), label
+        real_rel2()
+
+
+def test_failed_web_rebuild_logs_error_and_child_output_then_cleans_files(
+        tmp_path, monkeypatch, caplog):
+    """A failed rebuild logs its failure sentence at ERROR and the
+    child's last lines at WARNING, then removes the captured output
+    files; a successful rebuild emits no ERROR line."""
+    import logging
+
+    db_path = tmp_path / "askthedocs.db"
+    db_path.write_bytes(b"not a db")
+    repos = {"SOLPS-ITER": tmp_path}
+
+    stub_fail = [sys.executable, "-c",
+                 "import sys; print('stdout note'); "
+                 "print('stderr boom', file=sys.stderr); sys.exit(7)"]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub_fail)
+    job = service._ReindexJob()
+    assert job.begin(["SOLPS-ITER"])
+    gate = service._CorpusGate()
+    gate.claim_job()
+    with caplog.at_level(logging.INFO, logger="askthedocs.service"):
+        service._run_reindex(job, db_path, repos, gate)
+    assert job.status == "failed"
+    errors = [r.getMessage() for r in caplog.records
+              if r.levelno == logging.ERROR]
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno == logging.WARNING]
+    assert any("exited with code 7" in m for m in errors), errors
+    assert any("stderr boom" in m for m in warnings), warnings
+    assert not (tmp_path / ".reindex-child.out").exists()
+    assert not (tmp_path / ".reindex-child.err").exists()
+
+    # Neighbour: a successful rebuild emits no ERROR line and cleans files
+    caplog.clear()
+    stub_ok = [sys.executable, "-c",
+               "import json, sys\n"
+               "json.dump({'ok': True, 'chunks': {'total': 3}, "
+               "'update_notice': 'updated ok'}, open(sys.argv[1], 'w'))\n",
+               str(tmp_path / ".reindex-result.json")]
+    monkeypatch.setattr(service, "_child_argv", lambda *a, **k: stub_ok)
+    job2 = service._ReindexJob()
+    assert job2.begin(["SOLPS-ITER"])
+    gate2 = service._CorpusGate()
+    gate2.claim_job()
+    with caplog.at_level(logging.INFO, logger="askthedocs.service"):
+        service._run_reindex(job2, db_path, repos, gate2)
+    assert job2.status == "done"
+    assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
+    assert any("updated ok" in r.getMessage() for r in caplog.records
+               if r.levelno == logging.INFO)
+    assert not (tmp_path / ".reindex-child.out").exists()
+    assert not (tmp_path / ".reindex-child.err").exists()

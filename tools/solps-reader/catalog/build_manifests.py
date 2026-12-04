@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run-manifest generator over the Zenodo example runs (catalog v0, step #2).
+"""Run-manifest generator over the Zenodo example runs.
 
 Walks the runs root — resolved through runs_source's ladder (--runs > the
 per-user share > the floor-resolved checkout) — finds directories that carry solver outputs
@@ -22,45 +22,40 @@ baserun) as one deck manifest out/manifests/<family>__baserun.json, and
 every run manifest links to it via `input_deck` (nullable). The linkage
 is STRUCTURAL (sibling-directory convention, runs/Makefile:131 vpath) —
 not content-verified provenance; runs may override deck inputs locally
-(FORMATS.md "Input-deck linkage" honesty rule).
+(the input-deck-linkage honesty rule).
 
-per-run `artifacts` block is RETIRED (, 2026-09-29):
-its only payload was the convergence trace figures, whose evidence role
-moved into the convergence block's `sparklines` (one inline SVG per
-active monitor on the run pages — no staged PNGs, no figure generator;
-make_convergence_figure.py and figures/*__convergence.png are deleted).
-Run manifests carry no `artifacts` key at all now; the family diff
-decks below remain the family-scope artifact inventory.
+A run manifest carries no per-run `artifacts` block: the convergence
+trace figures are the convergence block's `sparklines` (one inline SVG
+per active monitor on the run pages; no staged PNGs, no figure
+generator).  The family diff decks below remain the family-scope
+artifact inventory.
 
 index.json gains a `comparisons` array — the same artifacts
 doctrine at FAMILY scope.  Per family, the canonical diff pair
 (family_diff_pairs below, single-sourced for build_diff_decks.py) and the
-state-diff deck it owns under figures/<family>__diff/ are inventoried
-(path + size + MD5 per file); families without a deck record an honest
-skip.  Run build_diff_decks.py BEFORE this script too.
+state-diff deck it owns under the catalog's out/figures/,
+<group>__<family>__diff/.
+are inventoried (path + size + MD5 per file); families without a deck
+record an honest skip.  Run build_diff_decks.py BEFORE this script too.
 
-ConvSpark the convergence block gains an additive `sparklines`
+The convergence block carries an additive `sparklines`
 key — the physical time span (timesa first/last) plus one downsampled
-series per ACTIVE monitor (keys exactly `active_verdicts`; fixed ruling:
+series per ACTIVE monitor (keys exactly `active_verdicts`; fixed rule:
 b2time.nc is read only for those named monitors' values and the span,
 never to re-derive verdicts or the active set).  A run directory found
 without b2time.nc catalogs with the convergence section stating that
-absence — the file is optional SOLPS-ITER output, and the build warns
-once naming the run (the field ruling that reversed the workshop-era
-hard refusal).
+absence: the file is optional SOLPS-ITER output, and the build warns
+once naming the run.
 
-ConvSpark repealed the v0 500 MB guard for exactly one file,
-ITER_2588_drifts/ramping_drifts/b2time.nc, via a one-entry
-CONV_GUARD_ALLOWLIST (measured full-read cost: 88 s cold / 2.9 s warm,
-~4.7 GiB peak RSS).  AutoIngest (2026-09-29) RETIRED that
-allowlist and replaced the whole mechanism with the fixed 3 GiB
-threshold (CONV_MAX_BYTES below): the 2.28 GiB ramping_drifts file —
-and any new run's big-but-sane monitor file — reads automatically, no
-per-file edit ever again; only a >3 GiB file skips (reader floor
-~6.4 GiB RAM, FORMATS.md section).
+The convergence read has one size guard, CONV_MAX_BYTES below
+(3 GiB): a b2time.nc above it is not read.  The 2.28 GiB file of
+ITER_2588_drifts/ramping_drifts reads under it, and so does any new
+run's big-but-sane monitor file.  Only the one-D monitor traces are
+loaded (never the spatial movie arrays): that file reads at about
+65 MB peak RSS, seconds warm.
 
-AutoIngest the wall gate (2026-09-29): every run manifest gains a
-`wall_geometry` block — the gate-driven outcome of matching the run's
+The wall gate: every run manifest gains a
+`wall_geometry` block, the gate-driven outcome of matching the run's
 own wlareas against the six block-3a surfaces recomputed from the
 family baserun fort.30 (wall_gate_outcome / wall_geometry_block below;
 build_wall_figure.py imports the same gate, so the figure RUN set is
@@ -76,19 +71,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
+import socket
 import sys
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
-from solps_reader import catalog_sources
+from solps_reader import catalog_sources, picture
 from solps_reader.ft44 import read_ft44
 from solps_reader.ft46 import read_header as ft46_read_header
 from solps_reader.nc import load_nc
-from solps_reader.cli import _classify_trace
-from solps_reader.state import read_b2fstate
+from solps_reader.cli import _classify_trace, _rollup_verdict, _time_bases
+from solps_reader.state import read_b2fstate_header
 
 from f30_mesh import (
     ITER_MESH_DIMS, ITER_SURFACES, block3a_wlareas, read_fort30,
@@ -98,15 +95,6 @@ import runs_source
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
-FIGURES_DIR = HERE / "figures"
-
-#: A user-shaped build (share seat, not the maintainer's --in-tree
-#: bump): runs seated in the example slot are the USER'S data and
-#: paint their wall figures into --out like every user group, instead
-#: of demanding figures committed inside the package. The gate's
-#: --examples-only rebuild and the --in-tree bump never set it, so
-#: the certified missing-figure contract stands where it belongs.
-PAINT_EXAMPLE_FIGURES = False
 
 
 class BuildRefusal(RuntimeError):
@@ -139,16 +127,15 @@ KEY_FILES = (
 )
 MD5_MAX_BYTES = 200 * 1024 * 1024
 CONV_MAX_BYTES = 3 * 1024**3
-#: (2026-09-29): the b2time.nc convergence-read size guard —
+#: the b2time.nc convergence-read size guard:
 #: 3 GiB BINARY (3 * 1024**3 = 3,221,225,472 B; the same MiB/GiB
 #: convention as MD5_MAX_BYTES above), decided on stat().st_size ALONE
 #: so the skip is deterministic on any machine (never free RAM / load
 #: — a machine-dependent skip would break the byte-identical proof).
-#: Sized from the measured reader cost: load_nc peaks at ~2x file size
-#: RSS (the 2.28 GiB ramping_drifts b2time.nc measured 4.7 GiB peak),
-#: so a just-under-threshold file needs ~6.4 GiB free at build time —
-#: the documented hardware floor.  Retires the v0 500 MB guard AND the
-#: one-file allowlist in the same act; a >3 GiB file skips
+#: The read loads the one-D monitor traces alone (load_nc max_ndim=1),
+#: so memory does not scale with the file: the 2.28 GiB ramping_drifts
+#: b2time.nc reads at about 65 MB peak RSS.  The bound stays as a limit
+#: on what a catalog build reads, not on memory.  A >3 GiB file skips
 #: with the reason string in convergence_block below.
 CLASSES = ("plateaued", "near-plateau", "evolving", "constant")
 DECK_DIR = "baserun"
@@ -170,6 +157,13 @@ def md5_of(path: Path) -> str | None:
 
 
 def file_entry(path: Path) -> dict:
+    """A file's size and md5.  A PICTURE's are the size and the md5 of
+    its decoded pixels: the pixels are the same on every platform that
+    runs the same matplotlib, the bytes of a PNG file are not (each
+    Pillow packs them with its own zlib), and every text of the build
+    that names a picture must read the same everywhere."""
+    if picture.is_picture(path):
+        return picture.facts(path)
     return {"bytes": path.stat().st_size, "md5": md5_of(path)}
 
 
@@ -182,6 +176,17 @@ def _note_unreadable(where: object, exc: OSError, what: str) -> None:
     print(f"note: cannot read {where} "
           f"({exc.strerror or type(exc).__name__}); {what}",
           file=sys.stderr)
+
+
+def _exists_quiet(path: Path) -> bool:
+    """``exists()`` that answers False on a denied path instead of
+    raising: on some Python versions the floor's denial raises where
+    3.13+ answers False (the probe sits before the guards that own
+    the named skip, so it must never be the thing that aborts)."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
 
 
 def find_run_dirs(root: Path) -> list[Path]:
@@ -217,26 +222,33 @@ def fort46_provenance(path: Path) -> dict | None:
 
 
 #: sparkline budget: stride = max(1, n // 40) over the classifier's
-#: record window — the FULL 1-D trace `_classify_trace` ravels (SOLPS-Reader
-#: src/SOLPS-Reader/cli.py:579-593; the same arrays convergence_block passes it
+#: record window: the FULL 1-D trace `_classify_trace` ravels (the same
+#: arrays convergence_block passes it
 #: below), with the final record ALWAYS included.  pinned edges:
 #: 700 records -> stride 17 (43 kept), 11 records -> stride 1 (all points).
 SPARK_STRIDE_TARGET = 40
 
 
-def spark_series(values: np.ndarray) -> list[float]:
+def _finite_or_none(value: float) -> float | None:
+    """Return finite float as-is, or None for NaN/Inf (strict JSON)."""
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
+def spark_series(values: np.ndarray) -> list[float | None]:
     """Downsample one full record trace to the sparkline series.
 
     Pure index selection, never arithmetic: each kept value is the
     verbatim tally at that record (json repr round-trip downstream), so
-    the series re-derives from the file bytes alone.
+    the series re-derives from the file bytes alone.  Non-finite values
+    are written as None so every manifest is valid strict JSON.
     """
     n = int(np.asarray(values).size)
     stride = max(1, n // SPARK_STRIDE_TARGET)
     keep = list(range(0, n, stride))
     if keep[-1] != n - 1:
         keep.append(n - 1)
-    return [float(values[i]) for i in keep]
+    return [_finite_or_none(values[i]) for i in keep]
 
 
 def convergence_block(path: Path) -> dict:
@@ -244,33 +256,30 @@ def convergence_block(path: Path) -> dict:
 
     A file over CONV_MAX_BYTES (decision on st_size alone, BEFORE any
     read) keeps its honest skip; everything at or under gets the full
-    single-source read — no allowlist exists since retired it.
+    single-source read; no per-file allowlist exists.
     """
     if path.stat().st_size > CONV_MAX_BYTES:
-        return {"skipped": f"b2time.nc > {CONV_MAX_BYTES // (1 << 30)} GB "
-                           "(reader floor ~6.4 GiB RAM)"}
+        return {"skipped": f"b2time.nc over the catalog's "
+                           f"{CONV_MAX_BYTES // (1 << 30)} GB read limit"}
     try:
-        ncf = load_nc(path)
+        ncf = load_nc(path, max_ndim=1)
         names = [n for n in ncf.time_traces() if ncf.variable(n).data.size > 0]
         classes = {n: _classify_trace(np.asarray(ncf.variable(n).data)) for n in names}
     except Exception as exc:  # unreadable NC -> honest null, not a crash
         return {"error": f"{type(exc).__name__}: {exc}"}
     counts = {c: sum(1 for v in classes.values() if v == c) for c in CLASSES}
-    # Verdict over ACTIVE monitors only — parity with the run-convergence
-    # MCP tool: time bases (strictly increasing, e.g. timesa) evolve by
-    # design and constant-zero traces were never computed; neither counts.
-    time_bases = [n for n in names
-                  if bool(np.all(np.diff(np.asarray(ncf.variable(n).data, dtype=float)) > 0))]
+    for extra in ("non-finite", "too-short"):
+        n_extra = sum(1 for v in classes.values() if v == extra)
+        if n_extra:
+            counts[extra] = n_extra
+    # Verdict over ACTIVE monitors only: parity with the CLI and the
+    # run-convergence MCP tool. Time bases (timesa) and constant-zero
+    # traces are excluded; every other trace is a monitor.
+    time_bases = _time_bases(names)
+    tb_set = set(time_bases)
     active = [n for n in names
-              if n not in time_bases and classes[n] != "constant"]
-    if not active:
-        verdict = "static"
-    elif any(classes[n] == "evolving" for n in active):
-        verdict = "evolving"
-    elif any(classes[n] == "near-plateau" for n in active):
-        verdict = "near-plateau"
-    else:
-        verdict = "plateaued"
+              if n not in tb_set and classes[n] != "constant"]
+    verdict = _rollup_verdict([classes[n] for n in active])
     # physical span + per-active-monitor series, same record
     # window the classifier read (the full arrays above).  A readable
     # b2time.nc without `timesa` is a schema surprise — the KeyError is
@@ -286,14 +295,14 @@ def convergence_block(path: Path) -> dict:
             "time_bases": time_bases,
             "active_verdicts": {n: classes[n] for n in active},
             "sparklines": {
-                "time_span_s": {"start": float(timesa[0]),
-                                "end": float(timesa[-1])},
+                "time_span_s": {"start": _finite_or_none(timesa[0]),
+                                "end": _finite_or_none(timesa[-1])},
                 "monitors": monitors,
             }}
 
 
-#: SI labels for the integrated wall tallies — catalog/FORMATS.md unit
-#: table (solps.tex "Output files" :5064-5067; audit 2026-09-24).
+#: SI labels for the integrated wall tallies: the solver manual's unit
+#: table (solps.tex "Output files" :5064-5067).
 #: The per-element wld* tallies ARE SI rates/powers — there are no
 #: conversion factors to apply.  The channels differ in direction, which
 #: the labels must keep visible: ion impinges, atom/mol/eb are net-emitted.
@@ -304,7 +313,7 @@ WALL_SI = {
     "eb": ("W", "power of emitted particles (wldpeb)"),
 }
 WALL_UNITS_NOTE = (
-    "per-element SI rates/powers (solps.tex :5064-5067, catalog/FORMATS.md): "
+    "per-element SI rates/powers (solps.tex :5064-5067): "
     "wldpp/wldpa/wldpm particles s-1 (ion impinging; atom/mol net-emitted), "
     "wldpeb W"
 )
@@ -322,7 +331,7 @@ def wall_summary(w) -> dict | None:
         return field[..., 0].sum(axis=1) if field.ndim == 3 else field[:, 0]
 
     def total(field):
-        return float(rowvec(field).sum())
+        return _finite_or_none(rowvec(field).sum())
 
     ion, atom, mol = rowvec(w.wldpp), rowvec(w.wldpa), rowvec(w.wldpm)
     eb = rowvec(w.wldpeb)
@@ -334,15 +343,15 @@ def wall_summary(w) -> dict | None:
     }
     loaded = []
     for i in np.nonzero(p_tot)[0]:
-        area = float(w.wlarea[i]) if w.wlarea is not None else 0.0
+        area = _finite_or_none(w.wlarea[i]) if w.wlarea is not None else 0.0
         loaded.append({
             "row": int(i),
             "isrftype": int(w.isrftype[i]) if w.isrftype is not None else None,
             "area_m2": area or None,
-            "particle_flux_s1": float(part[i]),
+            "particle_flux_s1": _finite_or_none(part[i]),
             "particle_flux_density_m2_s1":
-                float(part[i] / area) if area > 0 else None,
-            "emitted_power_w": float(eb[i]),
+                _finite_or_none(part[i] / area) if area and area > 0 else None,
+            "emitted_power_w": _finite_or_none(eb[i]),
         })
     return {
         "nlim": w.nlim, "nsts": w.nsts, "nstra": w.nstra,
@@ -358,17 +367,17 @@ def wall_summary(w) -> dict | None:
     }
 
 
-#: the wall gate (2026-09-29): the wall-geometry gate.  Every run carrying a
+#: the wall-geometry gate.  Every run carrying a
 #: fort.44 wall section is gate-attempted automatically: the six
 #: block-3a surfaces are recomputed from the family baserun fort.30
-#: (f30_mesh.py; tests/test_f30_gate.py is the pinned authority) and
+#: (f30_mesh.py) and
 #: compared to the run's OWN wlareas over the card window
 #: (f30_mesh.block3a_wlareas — the alignment helper; a naive zip against
 #: loaded_rows_si misaligns by one card and false-FAILs at ~19x).
 #: Only a PASS may paint (never paint unverified geometry);
 #: every other outcome is recorded, never a crash and never a guess.
 #: Non-ITER meshes are RECORDED OUTCOMES, not exceptions.
-WALL_GATE_TOL = 5e-6   # == tests/test_f30_gate.py TOL (pinned authority)
+WALL_GATE_TOL = 5e-6   # the wall gate's relative tolerance
 
 
 def wall_gate_outcome(run_dir: Path, wall, root: Path) -> dict:
@@ -389,6 +398,10 @@ def wall_gate_outcome(run_dir: Path, wall, root: Path) -> dict:
         return {"verdict": "no-wall-data",
                 "note": "no fort.44 wall-load section among this run's outputs"}
     rel = run_dir.relative_to(root)
+    if not rel.parts:
+        raise BuildRefusal(
+            f"{root}: folder is itself a single run; add its parent folder instead"
+        )
     mesh_rel = f"{rel.parts[0]}/{DECK_DIR}/fort.30"
     try:
         xpol, ypol, npoint, dimxh, dimyh = read_fort30(root / mesh_rel)
@@ -417,17 +430,25 @@ def wall_gate_outcome(run_dir: Path, wall, root: Path) -> dict:
     for (name, idimp, inump, a, b), gold in zip(ITER_SURFACES, wlareas):
         got = surface_area(xpol, ypol, idimp, inump, a, b, factor)
         # a zero wlarea block divides nothing: an exact zero matches,
-        # anything else is an unbounded miss (recorded, never a crash)
-        rel = (abs(got - gold) / gold if gold
-               else (0.0 if got == gold else float("inf")))
-        surfaces.append({"surface": name, "computed_m2": got,
-                         "wlarea_m2": gold, "rel": rel})
-    worst = max(s["rel"] for s in surfaces)
+        # anything else is an unbounded miss (recorded as None so strict
+        # JSON never sees Infinity)
+        rel = (_finite_or_none(abs(got - gold) / gold) if gold
+               else (0.0 if got == gold else None))
+        surfaces.append({"surface": name,
+                         "computed_m2": _finite_or_none(got),
+                         "wlarea_m2": _finite_or_none(gold), "rel": rel})
+    rels = [s["rel"] for s in surfaces]
+    if any(r is None for r in rels):
+        worst = None
+        verdict = "fail"
+    else:
+        worst = max(rels)
+        verdict = "pass" if worst <= WALL_GATE_TOL else "fail"
     block.update({
         "surfaces": surfaces,
         "worst_rel": worst,
         "tol": WALL_GATE_TOL,
-        "verdict": "pass" if worst <= WALL_GATE_TOL else "fail",
+        "verdict": verdict,
     })
     return block
 
@@ -437,42 +458,25 @@ def _figure_entry(run_dir: Path, root: Path, group_slug: str,
     """The pass-only figure artifact entry (pattern: hash-pinned like
     a key file, so the site renders figure-or-note from JSON).
 
-    Seating follows the deck rule: the examples' figures are committed
-    tree content (a PASS without one is an ingest bug — loud, the
-    maintainer's build-order contract), every USER-group figure is
-    painted into THIS seat on demand (out/figures — the manual
-    build_wall_figure.py step is a certified-tree contract, never a
-    user's).  The entry carries its seat so the site stages from the
-    right root."""
+    Every figure (the examples' included) is painted into THIS
+    out tree on demand (out/figures; the build_wall_figure machinery,
+    same Agg/determinism settings for every group).  The tree ships
+    no figure bytes."""
     slug = "__".join((group_slug,
                       *run_dir.relative_to(root).parts))
-    committed = (group_slug == runs_source.EXAMPLES_SLUG
-                 and not PAINT_EXAMPLE_FIGURES)
-    figures_root = FIGURES_DIR if committed else OUT / "figures"
-    fig = figures_root / f"{slug}.png"
+    fig = OUT / "figures" / f"{slug}.png"
     if not fig.is_file():
-        if committed:
-            # Build-order invariant (figures -> manifests -> site): a
-            # PASS without its committed figure is an ingest bug
-            # wearing an honest-absence mask — loud, same ruling as
-            # the missing-b2time.nc error. The certified rebuild's
-            # contract only: a user-shaped build paints below.
-            raise BuildRefusal(
-                f"{run_dir.relative_to(root)}: gate PASS but {fig} "
-                "missing; run build_wall_figure.py before "
-                "build_manifests.py")
         _paint_wall_figure(run_dir, root, gate, fig)
     return {"path": f"figures/{slug}.png",
-            "figures_seat": "tree" if committed else "out",
+            "figures_tree": "out",
             **file_entry(fig)}
 
 
 def _paint_wall_figure(run_dir: Path, root: Path, gate: dict,
                        out_png: Path) -> None:
-    """Paint one user seat's wall figure — the committed figures'
-    own machinery (build_wall_figure.make_figure) aimed at the seat
-    instead of the tree; same Agg/determinism settings as the
-    maintainer's run, same gate-recorded mesh."""
+    """Paint one out tree's wall figure: build_wall_figure.make_figure
+    aimed at that tree; the one determinism setting (Agg, no Software
+    metadata) serves every group alike."""
     import build_wall_figure
     fig = build_wall_figure.make_figure(
         run_dir, run_dir.relative_to(root).parts[0],
@@ -491,7 +495,7 @@ def analyze_run(run_dir: Path, root: Path) -> dict:
     groups reuses every entry untouched.  A missing b2time.nc stays
     honest INSIDE the analysis (the file is optional SOLPS-ITER
     output): the convergence block records the absence and the build
-    prints one warning line naming the run — cached entries warn
+    prints one warning line naming the run; cached entries warn
     identically on every rebuild."""
     a: dict = {
         "files": {n: file_entry(run_dir / n) for n in KEY_FILES
@@ -578,7 +582,7 @@ def recorded_comparisons_block(groups: list[dict],
                        if ln.startswith("fields")), None)
         entry.update({
             "deck": f"figures/compare/{pair_slug(a_name, b_name)}__diff",
-            "figures_seat": "out",
+            "figures_tree": "out",
             "files": files,
             "n_figures": sum(1 for n in files if n.endswith(".png")),
             "summary_lines": len(lines),
@@ -596,13 +600,17 @@ def build_manifest(run_dir: Path, root: Path, group_slug: str,
     pass-only figure lookup — all cheap, all re-derived every build
     (a reorder or relabel costs nothing and stays correct)."""
     rel = run_dir.relative_to(root)
-    deck_slug = f"manifests/{group_slug}__{rel.parts[0]}__{DECK_DIR}.json"
+    if not rel.parts:
+        raise BuildRefusal(
+            f"{root}: folder is itself a single run; add its parent folder instead"
+        )
+    deck_slug = f"manifests/decks/{group_slug}__{rel.parts[0]}__{DECK_DIR}.json"
     m: dict = {
-        "name": f"{group_slug}/{rel}",
+        "name": f"{group_slug}/{rel.as_posix()}",
         "machine": rel.parts[0].split("_")[0],   # ITER / AUG / MAST
         "run_family": f"{group_slug}/{rel.parts[0]}",
-        # Structural linkage only (FORMATS.md honesty rule): the FAMILY's
-        # top-level baserun exists — the one directory the deck pass
+        # Structural linkage only, by rule: the FAMILY's
+        # top-level baserun exists: the one directory the deck pass
         # below inventories and the family page shows (the same rule as
         # the gate's mesh path).  A run nested deeper may sit next to
         # its OWN baserun; that folder is not the family base deck, and
@@ -624,7 +632,12 @@ def build_manifest(run_dir: Path, root: Path, group_slug: str,
     return m
 
 
-def deck_manifest(group_slug: str, family: str, deck_dir: Path) -> dict:
+def deck_manifest(
+    group_slug: str,
+    family: str,
+    deck_dir: Path,
+    root: Path | None = None,
+) -> dict:
     """Inventory one family's sibling input deck (<family>/baserun).
 
     A deck is defined by marker ABSENCE: no fort.44 / b2fstate / b2time.nc
@@ -632,13 +645,20 @@ def deck_manifest(group_slug: str, family: str, deck_dir: Path) -> dict:
     fort46 blocks here. Full recursive file inventory, sizes for all, MD5
     under the same 200 MB rule; .DS_Store (Finder metadata, not deck
     content) is skipped so the manifest stays stable under browsing.
+    Symlinks whose targets lie outside ``root`` (or ``deck_dir`` when
+    ``root`` is omitted) are refused rather than hashed.
     """
+    boundary = (root if root is not None else deck_dir).resolve()
+    if not deck_dir.resolve().is_relative_to(boundary):
+        raise BuildRefusal(
+            f"{group_slug}/{family}/{DECK_DIR}: deck path resolves outside {boundary}"
+        )
     files: dict[str, dict] = {}
 
     def _unreadable(err: OSError) -> None:
         # re-raise: a deck that cannot be read is SKIPPED by the
         # caller's guard (one named line), never inventoried as an
-        # empty deck — an unread baserun is an honest absence, not a
+        # empty deck: an unread baserun is an honest absence, not a
         # zero-file deck
         raise err
 
@@ -648,6 +668,16 @@ def deck_manifest(group_slug: str, family: str, deck_dir: Path) -> dict:
             if fn == ".DS_Store":
                 continue
             p = Path(dirpath) / fn
+            if p.is_symlink():
+                target = p.resolve()
+                if not target.is_relative_to(boundary):
+                    if _exists_quiet(target):
+                        rel_p = p.relative_to(deck_dir).as_posix()
+                        raise BuildRefusal(
+                            f"{group_slug}/{family}/{DECK_DIR}/{rel_p}: "
+                            f"symlink target {target} lies outside {boundary}"
+                        )
+                    continue
             if not p.is_file():
                 continue
             files[p.relative_to(deck_dir).as_posix()] = file_entry(p)
@@ -670,17 +700,17 @@ def verify_deck_links(manifests_dir: Path, index: list[dict]) -> None:
     build just wrote must name a file the SAME build wrote.  The link
     (at run-record time) and the deck record (at deck-pass time) agree
     by construction; this makes any future disagreement a NAMED refusal
-    at the cheapest stage — never a page-stage FileNotFoundError after
+    at the cheapest stage, never a page-stage FileNotFoundError after
     the whole build's work (the iter/DMS field crash shape)."""
+    out_root = manifests_dir.parent
     for r in index:
         m = json.loads(
-            (manifests_dir / Path(r["manifest"]).name)
-            .read_text(encoding="utf-8"))
+            (out_root / r["manifest"]).read_text(encoding="utf-8"))
         deck = m.get("input_deck")
-        if deck and not (manifests_dir / Path(deck).name).is_file():
+        if deck and not (out_root / deck).is_file():
             raise BuildRefusal(
                 f"{r['name']}: the shared-deck link names a file this "
-                f"build did not write ({deck}); a builder bug — please "
+                f"build did not write ({deck}); a builder bug: please "
                 "report it, with the runs tree if possible")
 
 
@@ -711,12 +741,17 @@ def family_diff_pairs(
     families: dict[str, list[tuple[str, tuple]]] = {}
     failures: dict[str, list[tuple[str, str]]] = {}
     for run_dir in find_run_dirs(root):
-        name = str(run_dir.relative_to(root))
+        rel = run_dir.relative_to(root)
+        if not rel.parts:
+            raise BuildRefusal(
+                f"{root}: folder is itself a single run; add its parent folder instead"
+            )
+        name = rel.as_posix()
         st_file = run_dir / "b2fstate"
         if not st_file.is_file():
             continue
         try:
-            st = read_b2fstate(st_file)
+            st = read_b2fstate_header(st_file)
             sig = (tuple(st.grid_shape),
                    tuple((sp.zamin, sp.zamax, sp.zn, sp.am) for sp in st.species))
         except Exception as exc:
@@ -759,15 +794,14 @@ def comparisons_block(root: Path, group_slug: str) -> list[dict]:
     deck record an honest skip — no pair, or the generator has not run.
     """
     entries = []
-    # seating: the examples' decks are committed tree content; every
-    # user-group deck is a build artifact of THIS seat (out/figures)
-    figures_root = (FIGURES_DIR
-                    if group_slug == runs_source.EXAMPLES_SLUG
-                    else OUT / "figures")
-    seat = ("tree" if group_slug == runs_source.EXAMPLES_SLUG else "out")
+    # placement: every deck is a build artifact of THIS out tree (out/
+    # figures, generated by build_diff_decks ahead of this pass)
+    figures_root = OUT / "figures"
+    figures_tree = "out"
     for family, pair, n_members, failures in family_diff_pairs(root):
         entry: dict = {"run_family": f"{group_slug}/{family}",
-                       "pair": pair, "deck": None, "figures_seat": seat}
+                       "pair": pair, "deck": None,
+                       "figures_tree": figures_tree}
         if failures:
             entry["unreadable_members"] = [
                 {"run": m, "reason": r} for m, r in failures]
@@ -813,64 +847,50 @@ def comparisons_block(root: Path, group_slug: str) -> list[dict]:
 #: a parser fix, a new key): every cache entry invalidates, honestly.
 #: Nothing in any manifest or site records this number — it lives on
 #: the machine-local cache side only.
-ANALYSIS_VERSION = 1
+ANALYSIS_VERSION = 3
 
 
-def _stat_walk(root: Path) -> list[tuple[str, int, int]]:
-    """The cheap identity of one directory's bytes: sorted
-    (relpath, size, mtime_ns) over its files.  No parsing, no md5 —
-    that is the whole point of the key.  A directory that cannot be
-    read, or a file that cannot be stat'ed (vanished mid-build),
-    contributes one named note and nothing else — the same recovery
-    doctrine the run walk guarantees."""
-    out: list[tuple[str, int, int]] = []
-
-    def _unreadable(err: OSError) -> None:
-        _note_unreadable(getattr(err, "filename", None) or root, err,
-                         "fingerprinting the rest")
-
-    for dirpath, _dirnames, files in os.walk(root, onerror=_unreadable):
-        for fn in files:
-            p = Path(dirpath) / fn
-            try:
-                st = p.stat()
-            except OSError:
-                # a symlink whose target never existed is the NORMAL
-                # well-formed run shape (b2.log.gz -> run.log.gz while
-                # the run carries run.log): the analysis reads it as
-                # an absent file, so the fingerprint records the link
-                # itself, silently — one note per run for the healthy
-                # shape is noise (field finding 2026-11-19)
-                try:
-                    st = p.lstat()
-                except OSError as exc:
-                    _note_unreadable(p, exc, "fingerprinting the rest")
-                    continue
-            out.append((p.relative_to(root).as_posix(),
-                        st.st_size, st.st_mtime_ns))
-    return sorted(out)
+def _stat_entry(path: Path) -> tuple[int, int] | None:
+    """(st_size, st_mtime_ns) for one input file, or None when absent."""
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        try:
+            st = path.lstat()
+        except OSError as exc:
+            _note_unreadable(path, exc, "fingerprinting the rest")
+            return None
+    return st.st_size, st.st_mtime_ns
 
 
 def analysis_fingerprint(run_dir: Path, root: Path) -> str:
-    """Content fingerprint of one run's ANALYSIS INPUTS: the run
-    directory plus the sibling baserun deck (the wall gate reads its
-    fort.30, so a touched deck invalidates the gate honestly).  The
-    name-independent guarantee: the group's name is not an input —
-    the same run under two groups (or a relabeled group) shares one
-    entry."""
+    """Content fingerprint of one run's ANALYSIS INPUTS: the key files
+    inside the run directory plus the family's base deck fort.30 (the
+    wall gate reads it, so a touched mesh invalidates the gate).  Stray
+    files inside the run folder or base deck do not invalidate the cache.
+    The group's name is not an input, so the same run under two groups
+    shares one entry."""
     h = hashlib.sha256()
     h.update(f"analysis-v{ANALYSIS_VERSION}".encode("ascii"))
-    for rel, size, mtime in _stat_walk(run_dir):
-        h.update(f"run|{rel}|{size}|{mtime}".encode("utf-8"))
-    deck = run_dir.parent / DECK_DIR
-    if deck.is_dir():
-        for rel, size, mtime in _stat_walk(deck):
-            h.update(f"deck|{rel}|{size}|{mtime}".encode("utf-8"))
+    for name in KEY_FILES:
+        info = _stat_entry(run_dir / name)
+        if info is not None:
+            size, mtime = info
+            h.update(f"run|{name}|{size}|{mtime}".encode("utf-8"))
+    rel = run_dir.relative_to(root)
+    if rel.parts:
+        mesh = root / rel.parts[0] / DECK_DIR / "fort.30"
+        info = _stat_entry(mesh)
+        if info is not None:
+            size, mtime = info
+            h.update(f"deck|fort.30|{size}|{mtime}".encode("utf-8"))
     return h.hexdigest()
 
 
 def cache_dir_default() -> Path:
-    """The cache seats beside the sources file in the per-user share
+    """The cache lives beside the sources file in the per-user share
     (the placement doctrine); a cache entry never lands in a manifest,
     a site, or the checkout."""
     return catalog_sources.sources_path().parent / "cache"
@@ -889,21 +909,25 @@ def _cache_read(cache_dir: Path, fp: str) -> dict | None:
 def _cache_write(cache_dir: Path, fp: str, analysis: dict) -> bool:
     """Best effort: an unwritable share degrades to compute-only
     (the cache is an optimization, never a gate), with one note."""
+    tmp = cache_dir / f"{fp}.{socket.gethostname()}.{os.getpid()}.tmp"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = cache_dir / f"{fp}.tmp"
         tmp.write_text(
             json.dumps({"fingerprint": fp, "analysis": analysis},
-                       indent=2, sort_keys=True) + "\n",
+                       indent=2, sort_keys=True, allow_nan=False) + "\n",
             encoding="utf-8")
         tmp.replace(cache_dir / f"{fp}.json")
         return True
     except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
         return False
 
 
 def main(argv: list[str] | None = None) -> int:
-    global EXAMPLES, OUT, PAINT_EXAMPLE_FIGURES
+    global EXAMPLES, OUT
     ap = argparse.ArgumentParser(
         description="Rebuild the run manifests + index from the "
                     "catalog groups (the remembered sources + the "
@@ -921,17 +945,10 @@ def main(argv: list[str] | None = None) -> int:
                          "maintainer's certified set, whatever this "
                          "machine's remembered sources hold (the gate "
                          "builds with this)")
-    ap.add_argument("--paint-example-figures", action="store_true",
-                    help="a user-shaped build: example-slot runs are "
-                         "the user's own data, so their wall figures "
-                         "paint into --out like every user group's, "
-                         "never demanding figures committed inside "
-                         "the package (the CLI passes this for every "
-                         "non---in-tree build)")
     ap.add_argument("--out", metavar="PATH", default=None,
                     help="the out tree to write (default: this catalog "
-                         "tree's out/; the CLI seats user builds in the "
-                         "per-user share instead)")
+                         "tree's out/; the CLI writes a user's builds to "
+                         "the per-user share instead)")
     ap.add_argument("--force", action="store_true",
                     help="bypass the analysis cache: recompute every "
                          "run (the escape for a changed-content-"
@@ -953,7 +970,6 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.out:
         OUT = Path(args.out).expanduser()
-    PAINT_EXAMPLE_FIGURES = bool(args.paint_example_figures)
     cache_dir = (Path(args.cache).expanduser() if args.cache
                  else cache_dir_default())
     sources_file = (Path(args.sources).expanduser()
@@ -971,7 +987,17 @@ def main(argv: list[str] | None = None) -> int:
               f"{g['path'] or ''}".rstrip())
     ok_groups = [g for g in groups if g["status"] == "ok"]
     manifests_dir = OUT / "manifests"
-    manifests_dir.mkdir(parents=True, exist_ok=True)
+    runs_dir = manifests_dir / "runs"
+    decks_dir = manifests_dir / "decks"
+    try:
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        decks_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        where = getattr(exc, "filename", None) or str(OUT)
+        reason = exc.strerror or str(exc)
+        raise BuildRefusal(
+            f"cannot create catalog output folder {where}: {reason}"
+        ) from None
 
     index = []
     wg_counts: dict[str, int] = {}
@@ -983,7 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
     # per-case progress (field feedback: hundreds of cases make the
     # manifests stage long and silent): ONE printed line per case, at
     # the moment work on it starts, naming it group-qualified with a
-    # running counter — a stuck build shows exactly where it stopped
+    # running counter; a stuck build shows exactly where it stopped
     group_runs = [(g, find_run_dirs(g["path"])) for g in ok_groups]
     for g, runs in group_runs:
         if g["slug"] == runs_source.EXAMPLES_SLUG:
@@ -992,8 +1018,14 @@ def main(argv: list[str] | None = None) -> int:
     n_seen = 0
     for g, runs in group_runs:
         for run_dir in runs:
+            rel = run_dir.relative_to(g["path"])
+            if not rel.parts:
+                raise BuildRefusal(
+                    f"{g['path']}: folder is itself a single run; "
+                    "add its parent folder instead"
+                )
             n_seen += 1
-            name = f"{g['slug']}/{run_dir.relative_to(g['path'])}"
+            name = f"{g['slug']}/{rel.as_posix()}"
             print(f"case {n_seen}/{n_total}: {name}")
             try:
                 fp = analysis_fingerprint(run_dir, g["path"])
@@ -1021,9 +1053,10 @@ def main(argv: list[str] | None = None) -> int:
                 v = m["wall_geometry"]["verdict"]
                 wg_counts[v] = wg_counts.get(v, 0) + 1
                 slug = "__".join(m["name"].split("/"))
-                written.add(f"{slug}.json")
-                (manifests_dir / f"{slug}.json").write_text(
-                    json.dumps(m, indent=2, sort_keys=True) + "\n"
+                rel_manifest = f"runs/{slug}.json"
+                written.add(rel_manifest)
+                (runs_dir / f"{slug}.json").write_text(
+                    json.dumps(m, indent=2, sort_keys=True, allow_nan=False) + "\n"
                , encoding="utf-8")
                 index.append({
                     "name": m["name"], "machine": m["machine"],
@@ -1035,12 +1068,12 @@ def main(argv: list[str] | None = None) -> int:
                     "code_git": (m.get("fort44") or {}).get("git_hash"),
                     "has_wall_loads": bool((m.get("wall") or {})
                                            .get("loaded_rows")),
-                    "manifest": f"manifests/{slug}.json",
+                    "manifest": f"manifests/{rel_manifest}",
                 })
                 n_runs += 1
             except (PermissionError, FileNotFoundError) as exc:
                 # the recovery doctrine: a run that cannot be read (or
-                # vanished mid-build) costs ITSELF, never the build —
+                # vanished mid-build) costs ITSELF, never the build:
                 # named here, skipped, and the stale-manifest prune
                 # below drops any ghost an earlier build left behind
                 _note_unreadable(run_dir, exc,
@@ -1060,10 +1093,11 @@ def main(argv: list[str] | None = None) -> int:
             deck_dir = g["path"] / family / DECK_DIR
             if not deck_dir.is_dir():
                 continue
-            carried = [mk for mk in MARKERS if (deck_dir / mk).exists()]
+            carried = [mk for mk in MARKERS
+                       if _exists_quiet(deck_dir / mk)]
             if carried:
                 # marker ABSENCE is the deck definition (deck_manifest's
-                # own note) — enforced here, not just asserted.  A baserun
+                # own note): enforced here, not just asserted.  A baserun
                 # that itself carries run output was already cataloged as
                 # a RUN by the walk above; writing its deck record too
                 # would claim the same file name and clobber the run's
@@ -1076,15 +1110,16 @@ def main(argv: list[str] | None = None) -> int:
                 deck_skipped.add(f"{g['slug']}/{family}")
                 continue
             try:
-                dm = deck_manifest(g["slug"], family, deck_dir)
+                dm = deck_manifest(g["slug"], family, deck_dir, root=g["path"])
                 mslug = f"{g['slug']}__{family}__{DECK_DIR}"
-                written.add(f"{mslug}.json")
-                (manifests_dir / f"{mslug}.json").write_text(
-                    json.dumps(dm, indent=2, sort_keys=True) + "\n"
+                rel_deck = f"decks/{mslug}.json"
+                written.add(rel_deck)
+                (decks_dir / f"{mslug}.json").write_text(
+                    json.dumps(dm, indent=2, sort_keys=True, allow_nan=False) + "\n"
                , encoding="utf-8")
                 decks.append({
                     "run_family": f"{g['slug']}/{family}",
-                    "manifest": f"manifests/{mslug}.json",
+                    "manifest": f"manifests/{rel_deck}",
                     "file_count": dm["file_count"],
                     "total_bytes": dm["total_bytes"],
                     "geometry_file": dm["geometry"] is not None,
@@ -1101,16 +1136,17 @@ def main(argv: list[str] | None = None) -> int:
     if deck_skipped:
         # linkage honesty: the run manifests were written BEFORE the
         # deck pass and reference the deck manifest by directory
-        # existence alone — a skipped deck leaves a dangling reference
+        # existence alone; a skipped deck leaves a dangling reference
         # the site would chase.  Null it, so the family and run pages
         # render their honest no-shared-base-deck absence instead.
         for r in index:
             if r["run_family"] not in deck_skipped:
                 continue
-            mp = manifests_dir / Path(r["manifest"]).name
+            mp = OUT / r["manifest"]
             m = json.loads(mp.read_text(encoding="utf-8"))
             m["input_deck"] = None
-            mp.write_text(json.dumps(m, indent=2, sort_keys=True)
+            mp.write_text(json.dumps(m, indent=2, sort_keys=True,
+                                     allow_nan=False)
                           + "\n", encoding="utf-8")
     # the closing check: after every write and every null, no run
     # record may point at a deck record this build did not write
@@ -1131,8 +1167,8 @@ def main(argv: list[str] | None = None) -> int:
     # build did not write are stale — renamed or dropped groups must
     # not linger as ghosts a reader could mistake for cataloged runs
     n_stale = 0
-    for p in sorted(manifests_dir.glob("*.json")):
-        if p.name not in written:
+    for p in sorted(manifests_dir.rglob("*.json")):
+        if p.relative_to(manifests_dir).as_posix() not in written:
             p.unlink()
             n_stale += 1
     if n_stale:
@@ -1149,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
                 "path": (None if g["slug"] == runs_source.EXAMPLES_SLUG
                          else str(g["path"])),
                 "status": g["status"],
-                "via": ("the shipped example set"
+                "via": ("the public example runs"
                         if g["slug"] == runs_source.EXAMPLES_SLUG
                         else "a user runs folder")}
                 for g in groups],
@@ -1157,7 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
             "decks": decks,
             "comparisons": comparisons,
             "recorded_comparisons": recorded},
-                   indent=2, sort_keys=True) + "\n"
+                   indent=2, sort_keys=True, allow_nan=False) + "\n"
    , encoding="utf-8")
     print(f"{n_runs} run manifests + {len(decks)} deck manifests -> {OUT}")
     n_rec = sum(1 for c in recorded if c.get("deck"))
@@ -1176,7 +1212,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  cache pruned: {dropped} dropped, {kept} kept")
     n_diff = sum(1 for c in comparisons if c.get("deck"))
     print(f"  {n_diff} family diff decks ")
-    print("  wall gate (the wall gate): "
+    print("  wall gate: "
           + ", ".join(f"{n} {v}" for v, n in sorted(wg_counts.items())))
     for r in index:
         print(f"  {r['verdict'] or '-':>11}  {r['name']}")
@@ -1193,6 +1229,12 @@ def run(argv: list[str] | None = None) -> int:
         return main(argv)
     except BuildRefusal as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        where = getattr(exc, "filename", None) or str(OUT)
+        reason = exc.strerror or str(exc)
+        print(f"error: cannot write catalog output at {where}: {reason}",
+              file=sys.stderr)
         return 2
 
 

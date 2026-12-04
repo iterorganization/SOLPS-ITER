@@ -1,25 +1,24 @@
 """The setup progress display: a pending list, a live pair, history
 beneath.
 
-The PENDING list opens the display: one line per category and
+The PENDING table opens the display: one line per category and
 content class the run will index (repository documents, module
-sources, the switch inventory), with true counts; a line leaves the
-list the moment its stage settles. One GLOBAL line tracks the whole
-pipeline: total files indexed n/N (with its own on-screen addition
-while a file-counting stage runs), corpus legs x of X, elapsed time
-(elapsed only: an estimate would be a guess, and the pipeline has no
-business guessing). One CURRENT-STAGE line tracks the active stage,
-gerund-first with the counted noun ("indexing B2.5 source 384/808
-files", "building B2.5 switch index 611/892 entries"), counts
-right-aligned, ASCII fill on an ASCII track.
+sources, the switch inventory), with true counts; rows stay in the
+table and update their status in place as each stage runs and settles.
+One GLOBAL line tracks the whole pipeline: total files indexed n/N
+(with its own on-screen addition while a file-counting stage runs),
+corpus legs x of X, elapsed time (elapsed only: an estimate would be
+a guess, and the pipeline has no business guessing). One
+CURRENT-STAGE line tracks the active stage, gerund-first with the
+counted noun ("indexing B2.5 source 40/100 files", "building B2.5
+switch index 60/200 entries"), counts right-aligned, ASCII fill on an
+ASCII track.
 
-Completed stages settle as permanent lines DIRECTLY UNDER the moving
-pair, in completion order: what is running sits on top, what just
-finished lands right beneath it (cause and effect adjacent), older
-stages flow downward. Piped output (not a terminal) prints the
-pending list once and the settled lines chronologically: no control
-characters ever reach a pipe, a log file, or a terminal that cannot
-reposition the cursor.
+Unlisted stages settle as permanent lines beneath the table, in
+completion order. Piped output (not a terminal) prints the table
+and the settled lines chronologically: no control characters ever
+reach a pipe, a log file, or a terminal that cannot reposition the
+cursor.
 """
 
 from __future__ import annotations
@@ -133,7 +132,7 @@ class Progress:
         self._frame: list[str] = []
         self._above: list[str] = []  # read-pass lines, above the block
         # bar glyphs: solid blocks when the
-        # output PROVABLY carries UTF-8, the long-ruled ASCII pair
+        # output PROVABLY carries UTF-8, the ASCII pair
         # everywhere else - the fallback IS the guarantee, so an
         # unprovable stream (a plain StringIO, an undeclared locale)
         # renders ASCII. Block elements are single-width in every
@@ -216,7 +215,7 @@ class Progress:
         # frozen between ticks reads as hung. A daemon repaints on the
         # wall clock (ticks keep driving the counters; the clock only
         # refreshes the rendering).
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._timer_stop = threading.Event()
         self._timer: threading.Thread | None = None
 
@@ -225,15 +224,16 @@ class Progress:
     def start(self, files_total: int, legs_total: int) -> None:
         """Set the global totals, draw the empty display, and start
         the wall-clock repaints (interactive only)."""
-        self._files_total = files_total
-        self._legs_total = legs_total
-        self._title = "Askthedocs indexation in progress"
-        self._repaint(force=True)
-        if self._live and self._timer is None:
-            self._timer = threading.Thread(
-                target=self._timer_loop, daemon=True,
-                name="askthedocs-progress")
-            self._timer.start()
+        with self._lock:
+            self._files_total = files_total
+            self._legs_total = legs_total
+            self._title = "Askthedocs indexation in progress"
+            self._repaint_locked(force=True)
+            if self._live and self._timer is None:
+                self._timer = threading.Thread(
+                    target=self._timer_loop, daemon=True,
+                    name="askthedocs-progress")
+                self._timer.start()
 
     def _timer_loop(self) -> None:
         while not self._timer_stop.wait(1.0):
@@ -254,14 +254,16 @@ class Progress:
         as a hang, and these stretches are real seconds.
         Cleared by the next stage or by finish(); invisible when
         piped (the pair never renders there)."""
-        self._busy = label
-        self._busy_i = 0
-        self._busy_t0 = time.monotonic()
-        self._repaint(force=True)
+        with self._lock:
+            self._busy_i = 0
+            self._busy_t0 = time.monotonic()
+            self._busy = label
+            self._repaint_locked(force=True)
 
     def end_busy(self) -> None:
-        self._busy = None
-        self._repaint(force=True)
+        with self._lock:
+            self._busy = None
+            self._repaint_locked(force=True)
 
     def finish(self) -> None:
         """Settle any open stage, then leave the settled lines as the
@@ -320,15 +322,16 @@ class Progress:
         Each entry is (rendered line, stage label); the row's state
         column moves queued -> indexing -> indexed as its stage
         runs and settles (matched by label)."""
-        self._pending = [{"text": text, "label": label, "state": "queued",
-                          "done": None}
-                         for text, label in entries]
-        if not self._live:
-            for row in self._pending:
-                self.stream.write(_row_line(row) + "\n")
-            self.stream.flush()
-            return
-        self._repaint(force=True)
+        with self._lock:
+            self._pending = [{"text": text, "label": label, "state": "queued",
+                              "done": None}
+                             for text, label in entries]
+            if not self._live:
+                for row in self._pending:
+                    self.stream.write(_row_line(row) + "\n")
+                self.stream.flush()
+                return
+            self._repaint_locked(force=True)
 
     # ---------------------------------------------------------- stages
 
@@ -338,29 +341,31 @@ class Progress:
         """Open a stage: verb key, name, counted noun; the total may
         arrive later (``set_total``) when only the work itself
         reveals it."""
-        if self._verb:
-            self.end_stage()
-        self._busy = None  # a live stage is its own aliveness
-        self._verb = verb
-        self._name = name
-        self._unit = unit
-        self._done = 0
-        self._total = total
-        self._counts_files = counts_files
-        self._stage_t0 = time.monotonic()
-        if verb in ("scan", "build"):
-            # only indexing verbs move the table; read and write
-            # stages are passes, not category states
-            for row in self._pending:
-                if row["label"] == name:
-                    row["state"] = "indexing"
-        self._repaint(force=True)
+        with self._lock:
+            if self._verb:
+                self._settle_open_stage()
+            self._busy = None  # a live stage is its own aliveness
+            self._verb = verb
+            self._name = name
+            self._unit = unit
+            self._done = 0
+            self._total = total
+            self._counts_files = counts_files
+            self._stage_t0 = time.monotonic()
+            if verb in ("scan", "build"):
+                # only indexing verbs move the table; read and write
+                # stages are passes, not category states
+                for row in self._pending:
+                    if row["label"] == name:
+                        row["state"] = "indexing"
+            self._repaint_locked(force=True)
 
     def set_total(self, total: int) -> None:
         """Give the open stage its total (stages whose size only the
         work itself reveals)."""
-        self._total = total
-        self._repaint(force=True)
+        with self._lock:
+            self._total = total
+            self._repaint_locked(force=True)
 
     def end_stage(self) -> None:
         """Settle the open stage as a line directly under the pair."""
@@ -471,49 +476,54 @@ class Progress:
         stage's own verb ("reading doc/manual.pdf (1.2 MB)"). Ephemeral:
         cleared at the next call or when the stage settles; piped
         output never sees it."""
-        if not self._live or not self._verb:
-            return
-        gerund = _GERUND.get(verb or self._verb, verb or self._verb)
-        size = f" ({_size_str(size_bytes)})" if size_bytes is not None else ""
-        self._file_line = f"  {gerund} {path}{size}"
-        self._file_done = 0
-        self._file_total = None
-        self._file_unit = ""
-        self._repaint()
+        with self._lock:
+            if not self._live or not self._verb:
+                return
+            gerund = _GERUND.get(verb or self._verb, verb or self._verb)
+            size = f" ({_size_str(size_bytes)})" if size_bytes is not None else ""
+            self._file_line = f"  {gerund} {path}{size}"
+            self._file_done = 0
+            self._file_total = None
+            self._file_unit = ""
+            self._repaint_locked()
 
     def file_total(self, total: int, unit: str) -> None:
         """Give the current file's bar its denominator ("B" for the
         hashing pass, "pages" for the page-wise pass); the count
         restarts with each denominator - each sub-pass is its own
         truth."""
-        if not self._live or not self._verb:
-            return
-        self._file_done = 0
-        self._file_total = total
-        self._file_unit = unit
-        self._repaint()
+        with self._lock:
+            if not self._live or not self._verb:
+                return
+            self._file_done = 0
+            self._file_total = total
+            self._file_unit = unit
+            self._repaint_locked()
 
     def file_tick(self, n: int = 1) -> None:
         """Advance the current file's bar."""
-        if not self._live or self._file_total is None:
-            return
-        self._file_done += n
-        self._repaint()
+        with self._lock:
+            if not self._live or self._file_total is None:
+                return
+            self._file_done += n
+            self._repaint_locked()
 
     def tick(self, n: int = 1) -> None:
         """Advance the open stage (and the global files counter when
         the stage counts files)."""
-        if not self._verb:
-            return
-        self._done += n
-        if self._counts_files:
-            self._files_done += n
-        self._repaint()
+        with self._lock:
+            if not self._verb:
+                return
+            self._done += n
+            if self._counts_files:
+                self._files_done += n
+            self._repaint_locked()
 
     def leg_done(self) -> None:
         """One corpus leg finished: the global "corpus x of X" counter."""
-        self._legs_done += 1
-        self._repaint(force=True)
+        with self._lock:
+            self._legs_done += 1
+            self._repaint_locked(force=True)
 
     @property
     def elapsed(self) -> float:
@@ -653,13 +663,7 @@ class Progress:
         with self._lock:
             return [*self._above, *self._frame]
 
-    def _repaint(self, force: bool = False) -> None:
-        if not self._live:
-            return
-        with self._lock:
-            self._repaint_locked(force)
-
-    def _repaint_locked(self, force: bool) -> None:
+    def _repaint_locked(self, force: bool = False) -> None:
         if not self._live:
             return  # never bypass the guard: pipes get settled lines only
         if (not self._verb and not self._settled and not self._pending

@@ -3,14 +3,13 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "askthedocs web face — dual-mode SvelteKit client over the chunk store: `npm run build` = fragmented-index static mode, `npm run build:api` = FastAPI-backed mode, one codebase",
+  "description": "askthedocs web face: the SvelteKit client over the chunk store, served by the askthedocs service (`npm run build:api`)",
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19.0"
   },
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build",
-    "build:api": "ASKTHEDOCS_MODE=api vite build",
+    "build:api": "vite build",
     "preview": "vite preview"
   },
   "devDependencies": {

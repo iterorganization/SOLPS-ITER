@@ -1,19 +1,16 @@
-"""Build pipeline: corpus manifest -> chunk-store database).
+"""Build pipeline: corpus manifest -> chunk-store database.
 
-Reads the manifest (``out/corpus.json``) and extracts every
-text-rich PDF), every documentation TeX source
-structured manuals; AMdata tables, dg, bc, GUI tutorial),
-the GUI reST manuals, the doc/LOG changelog, and the DivGeo HTML
-manual) into ``out/askthedocs.db`` (SQLite + FTS5). Sources
-the manifest flagged needs_ocr / needs_alt_extractor, the text_poor
-figure dumps, and the pinned non-documentation .tex/.log files are
-skipped and LISTED in the build summary — never silently dropped
-.
+Reads the manifest (``corpus.json``) and extracts every text-rich PDF,
+every documentation TeX source (structured manuals, AMdata tables, dg,
+bc, GUI tutorial), the GUI reST manuals, the doc/LOG changelog, and the
+DivGeo HTML manual into ``askthedocs.db`` (SQLite + FTS5). Sources the
+manifest flagged needs_ocr / needs_alt_extractor, the text_poor figure
+dumps, and the pinned non-documentation .tex/.log files are skipped and
+LISTED in the build summary, never silently dropped.
 
 The manifest is already sorted by (repo, path) and extraction walks
-pages then paragraphs, so the insert order — and therefore the
-database — is fully determined by the corpus state. hardens
-this into the sha256 golden; records the source manifest.
+pages then paragraphs, so the insert order and database bytes are fully
+determined by the corpus state.
 """
 
 from __future__ import annotations
@@ -51,9 +48,8 @@ LOG_NONDOC_PATHS = frozenset({
     ("SOLPS-ITER", "scripts/pipe_run.log"),
 })
 
-# the hand-maintained changelog): the only extensionless doc
-# source; each dated entry becomes one chunk with the date as section.
-# Pinned to the exact path — it is the file the switch census reads.
+# the hand-maintained changelog: the only extensionless doc source;
+# each dated entry becomes one chunk with the date as section.
 CHANGELOG_PATH = ("SOLPS-ITER", "doc/LOG")
 
 # manifest text_status -> skip reason recorded in the summary
@@ -68,17 +64,19 @@ SKIP_REASONS = {
 
 def is_documentation_tex(record: dict[str, Any]) -> bool:
     """True for .tex sources carrying extractable documentation text
- manuals + AMdata tables, dg, bc, GUI tutorial)."""
+    (structured manuals, AMdata tables, dg, bc, GUI tutorial)."""
     return (record["ext"] == ".tex"
             and (record["repo"], record["path"]) not in TEX_NONDOC_PATHS)
 
 
 def default_db() -> Path:
-    return Path(__file__).resolve().parents[2] / "out" / "askthedocs.db"
+    from askthedocs import locate
+    return locate.index_home() / locate.DB_NAME
 
 
 def default_summary() -> Path:
-    return Path(__file__).resolve().parents[2] / "out" / "build_summary.json"
+    from askthedocs import locate
+    return locate.index_home() / locate.SUMMARY_NAME
 
 
 def _submodule_pointers(repos: dict[str, Path]) -> dict[str, str]:
@@ -96,7 +94,7 @@ def _submodule_pointers(repos: dict[str, Path]) -> dict[str, str]:
         return {}
     try:
         out = subprocess.run(
-            ["git", "ls-tree", "HEAD", "modules/"],
+            ["git", "-c", "safe.directory=*", "ls-tree", "HEAD", "modules/"],
             cwd=str(root), capture_output=True, text=True,
             check=True).stdout
     except (OSError, subprocess.CalledProcessError):
@@ -200,9 +198,9 @@ def _read_carry(carry_from: Path,
     # integrity: every carried corpus row's chunk count in
     # the previous store must EQUAL the count its own summary
     # records.  Zero==zero is legitimate — extraction succeeding with
-    # ZERO chunks is a real state (an empty index.rst stub; earned
-    # live in the owner's veteran test 2026-10-31, where a too-strict
-    # chunks-or-skip predicate refused a healthy carry) — and a count
+    # ZERO chunks is a real state (an empty index.rst stub, where a
+    # too-strict chunks-or-skip predicate refuses a healthy carry),
+    # and a count
     # mismatch means a hand-mangled store: refuse, never a silently
     # thinner index
     broken = [f"{r[1]}/{r[2]}" for r in carry.corpus_rows
@@ -238,7 +236,6 @@ def _fortran_key(source: str) -> tuple:
 
 def build(manifest: dict[str, Any], repos: dict[str, Path],
           db_path: Path, summary_path: Path | None = None,
-          pages_dir: Path | None = None,
           switches_path: Path | None = None,
           include_fortran: bool = False,
           carry_from: Path | None = None,
@@ -253,15 +250,13 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
     switch census (one tick per entry), and the Fortran walk (one tick
     per file; the stage opens inside :func:`fortran.scan`).
 
-    With *pages_dir* set, also emits the per-chunk index-input pages
-) and records them in the summary. With *switches_path*
-    set, the b2mn.dat switch inventory is written there and its
-    chunks are appended to the store (cluster ``source_switch``,
-    after the manifest sources — fixed order, so rowids stay
-    reproducible). With *include_fortran* set, the procedure
-    units of ``modules/B2.5/src`` + ``modules/Eirene/src`` are
-    appended after those (cluster ``fortran_source``), and the summary
-    records the code-corpus skips and MB.
+    With *switches_path* set, the b2mn.dat switch inventory is
+    written there and its chunks are appended to the store (cluster
+    ``source_switch``, after the manifest sources, in a fixed order so
+    rowids stay reproducible). With *include_fortran* set, the
+    procedure units of ``modules/B2.5/src`` + ``modules/Eirene/src``
+    are appended after those (cluster ``fortran_source``), and the
+    summary records the code-corpus skips and MB.
 
     carried rebuild: with *carry_from* set, legs ABSENT from
     disk (missing repo, or a gitlink-declared never-initialized
@@ -311,7 +306,7 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
     # single-visit run: the documents were extracted (and shown,
     # category by category) during the scan; this walk is only the
     # fast in-order assembly of already-extracted text - silent by
-    # design (owner ruling 2026-11-03: its 0s stage line read as a
+    # design (its 0s stage line read as a
     # second processing pass). The two-pass run below has no
     # preextracted cache: its walk IS the indexing pass, one stage
     # per documentation category in the merged (manifest) order -
@@ -470,7 +465,8 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
             if prev_json.is_file():
                 import shutil
                 switches_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(prev_json, switches_path)
+                if prev_json.resolve() != switches_path.resolve():
+                    shutil.copyfile(prev_json, switches_path)
                 copied_json = switches_path.name
         switches_summary = {
             "json": copied_json,
@@ -568,7 +564,7 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
         # the store write is the one multi-second silent stretch left
         # (every chunk into both tables + the FTS index, one
         # transaction); the stage gives it a heartbeat so the tail
-        # never reads as a hang (owner ruling 2026-11-03, paired with
+        # never reads as a hang (paired with
         # dropping the 0s assemble line)
         progress.begin_stage("search index", verb="write",
                              unit="chunks", total=len(all_chunks))
@@ -589,11 +585,6 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
     from askthedocs import corpus
     db_sha256 = corpus.sha256_file(db_path)
 
-    web_pages: dict[str, Any] | None = None
-    if pages_dir is not None:
-        from askthedocs import webindex
-        web_pages = webindex.write_pages(db_path, pages_dir)
-
     per_cluster: dict[str, int] = {}
     per_source: dict[str, int] = {}
     for chunk in all_chunks:
@@ -611,6 +602,8 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
         carried_leg_set = set(carry.legs)
         for k, v in carry.heads.items():
             if k in carried_leg_set:
+                if heads_out is None:
+                    heads_out = {}
                 heads_out[k] = v
         for k, v in carry.pointers.items():
             if k in carried_leg_set or k.split("/")[0] in carried_leg_set:
@@ -676,8 +669,6 @@ def build(manifest: dict[str, Any], repos: dict[str, Path],
         }
     elif stray:
         summary["stray_dropped"] = stray
-    if web_pages is not None:
-        summary["web_pages"] = web_pages
     if switches_summary is not None:
         summary["switches"] = switches_summary
     if fortran_summary is not None:
@@ -704,21 +695,14 @@ def db_is_current(db_path: Path, summary_path: Path,
                   manifest: dict[str, Any]) -> bool:
     """True when an existing DB was built from exactly this manifest's
     text_rich source set AND its bytes still hash to the sha256 recorded
-    in the summary (the repos are read-only, so it cannot drift; the
-    hash check also rejects summaries from before , and the
-    switches/fortran-stage checks below reject pre-/
-    builds). Adds the build-manifest contract: the summary's
-    ``build_manifest`` block must match the DB's own ``build_manifest``
-    table (count AND aggregate hash), which also rejects pre-
-    builds that carry no table at all. adds the repo-heads
-    contract: the summary must record exactly the manifest's ``heads``
-    block, which rejects every pre-summary (one-time rebuild
-    after the corpus schema bump)."""
+    in the summary. Also verifies that the switches and Fortran stages,
+    the ``build_manifest`` table (count and aggregate hash), and the
+    recorded ``heads`` block all match the summary."""
     if not db_path.is_file() or not summary_path.is_file():
         return False
     try:
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = store.open_readonly(db_path)
         try:
             db_count = store.count_chunks(conn)
             # the store must carry the switch cluster, in the
@@ -745,10 +729,10 @@ def db_is_current(db_path: Path, summary_path: Path,
                 if (r["text_status"] == "text_rich" and r["ext"] == ".pdf")
                 or is_documentation_tex(r)
                 or r["ext"] in (".rst", ".htm")
-                # 2026-10-18 tutorials corpus: markdown enters ONLY via
-                # SOLPS-Tutorials (corpus REPO_EXTENSIONS) — without
-                # this arm the extracted set never matches and every
-                # session wrongly rebuilds a fresh store
+                # markdown enters the corpus ONLY via SOLPS-Tutorials
+                # (corpus REPO_EXTENSIONS): without this arm the
+                # extracted set never matches and every session
+                # wrongly rebuilds a fresh store
                 or r["ext"] == ".md"
                 or (r["repo"], r["path"]) == CHANGELOG_PATH}
     switches = summary.get("switches")

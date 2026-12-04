@@ -2,7 +2,7 @@
 
 The field shape (iter/123273, PR #61): a folder carrying its own run
 output AND containing runs.  The walk catalogs both truths; the page
-scheme once died on the second mkdir.  Ruled 2026-11-20 (D-172): the
+scheme once died on the second mkdir.  The resolution: the
 family page keeps the address and carries BOTH zones - the members
 table and base deck as always, the folder's own dossier as the closing
 section.  These tests pin the combined page and the unchanged plain
@@ -28,23 +28,19 @@ sys.path.insert(0, str(CATALOG))
 # ---------------------------------------------------------------- fixtures
 
 def _catalog_copy(tmp: Path) -> Path:
-    """The builders + data + fonts + figures + the committed release
-    joins, WITHOUT the generated outputs — the recipe's start shape."""
+    """The builders + data + fonts + figures, WITHOUT the generated
+    outputs: the recipe's start shape."""
     dst = tmp / "pkg" / "catalog"
     shutil.copytree(
         CATALOG, dst,
         ignore=shutil.ignore_patterns("out", "__pycache__", "*.pyc"))
-    joins = dst / "out" / "deltarun_pages"
-    joins.mkdir(parents=True)
-    for j in sorted((CATALOG / "out" / "deltarun_pages").glob("*.json")):
-        shutil.copy2(j, joins / j.name)
     return dst
 
 
 def _write_b2time(path: Path) -> None:
-    """A tiny valid b2time.nc through the vendored writer: one time
+    """A tiny valid b2time.nc through the scipy writer: one time
     base (timesa, strictly increasing) and one settled monitor."""
-    from solps_reader._vendor.pupynere import NetCDFFile
+    from scipy.io import netcdf_file as NetCDFFile
     nc = NetCDFFile(str(path), "w")
     nc.createDimension("time", None)
     t = nc.createVariable("timesa", "d", ("time",))
@@ -114,7 +110,7 @@ def test_both_folder_builds_one_page_with_both_zones(
     assert "myruns/SYNTH1_demo/run1" in fam_pg
     assert "This folder is itself a run" in fam_pg
     assert "myruns/SYNTH1_demo</h1>" in fam_pg
-    # the zones in the ruled order: base deck, members, self-run
+    # the zones in this order: base deck, members, self-run
     a = fam_pg.index("base deck")
     b = fam_pg.index("<h2>Members</h2>")
     c = fam_pg.index("This folder is itself a run")

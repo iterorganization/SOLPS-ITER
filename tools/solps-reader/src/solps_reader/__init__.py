@@ -10,4 +10,4 @@ Families covered:
   or the formatted twin, auto-detected
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"

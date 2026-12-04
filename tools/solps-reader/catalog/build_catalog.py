@@ -4,7 +4,7 @@
 Consumes catalog/out (index.json + manifests from build_manifests.py) and
 emits a zero-server static site under catalog/out/site/:
 
-  site/index.html          — the inventory landing : per-group
+  site/index.html          · the inventory landing : per-group
                               blocks (label, source, family/run counts,
                               verdict summary, the group's analysis
                               fingerprint), sick groups as first-class
@@ -12,17 +12,17 @@ emits a zero-server static site under catalog/out/site/:
                               user group stands, one-line inventories
                               for comparisons and switches.  THREE
                               sections: Runs / Comparisons / Switches
-  site/<slug>/index.html   — per-run page: provenance, input deck (from
+  site/<slug>/index.html   · per-run page: provenance, input deck (from
                               the linked deck manifest), switches (the
                               effective b2mn.dat switch-set joined to
                               the documented defaults, rendered
-                              read-only from out/switchsets.json,
-                              the documented-default column
-                              ), convergence (verdict badge +
+                              read-only from out/switchsets.json with
+                              the documented-default column),
+                              convergence (verdict badge +
                               ONE physical-time line + an inline SVG
                               sparkline per active monitor from the
                               manifest's sparklines block —
-                              the full-trace PNG figures are retired),
+                              no separate PNG figures),
                               wall-load summary + figure-or-note from
                               the manifest's wall_geometry record
                               (the wall gate: only a gate pass records a
@@ -32,26 +32,19 @@ emits a zero-server static site under catalog/out/site/:
                               to the family comparison page when one
                               exists
   site/comparisons/<family>/index.html
-                           — family A/B page: the state-diff
+                           · family A/B page: the state-diff
                               deck staged as assets (one PNG per catalog
                               field) and diff_summary.txt rendered
                               VERBATIM in a <pre> — a staged artifact,
                               never recomputed
   site/compare/<pair>/index.html
-                           — recorded cross-group A/B pair (the
+                           · recorded cross-group A/B pair (the
                               compare verb), the same deck shape
 
-  The release axis (report pages, the version-axis index, the case
-  screens under site/deltarun/) is DORMANT this delivery : the
-  committed page-data joins under out/deltarun_pages/, the builders,
-  and their rendering functions below all stay in the tree untouched —
-  the site simply stops emitting the pages and the Releases section,
-  one restore away from folding the axis back in as a shaped feature.
-
 Deterministic: sorted everything, inline CSS, no timestamps, no external
-assets.  The ONE ruled exception (the determinism rule): a
+assets.  The ONE exception (the determinism rule): a
 "built at" wall-clock line renders ONLY when the CLI hands one down
-(the user-seat build, where a user group stands) — the gate and the
+(a user's build, where a user group stands); the gate and the
 maintainer --in-tree path never pass it, so every proven byte stays
 clock-free. Typefaces self-hosted: Sora / Source Serif 4 / IBM Plex
 Mono — the askthedocs reference set, vendored under fonts/ at its pins,
@@ -70,18 +63,16 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import os
 import re
 import shutil
+import socket
+import time
 from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
 import solps_reader
-
-# the pinned version axis is single-sourced in the driver
-# (build_release_report.py owns the resolver; the driver imports THIS
-# module lazily inside its site stage, so no import cycle here).
-from build_release_report import RELEASE_VERSIONS
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
@@ -100,10 +91,8 @@ BADGES = {
     # unknown are join-distance facts with no good/bad reading, so
     # they get hues the evaluative families never use: blue on-default,
     # pumpkin one-step-off, the absence gray, violet name-unknown.
-    # Owner-picked from mock rounds (blue approved 1st, violet 2nd,
-    # pumpkin = variant 2).  The badge TEXT still carries identity —
-    # color is never alone, and the enum string renders verbatim,
-    # never shortened.
+    # The badge TEXT still carries identity: color is never alone, and
+    # the enum string renders verbatim, never shortened.
     "same": ("#e1ebf8", "#1b4a89"),
     "differs": ("#fdc799", "#7f3c04"),
     "no_default_in_inventory": ("#ebedf3", "#4a5164"),
@@ -117,13 +106,6 @@ BADGES = {
     "unsupported": ("#f9efd2", "#6b4700"),
     "unreadable": ("#f9efd2", "#6b4700"),
     "no-wall-data": ("#ebedf3", "#4a5164"),
-    # release-pair tarball statuses (the diff's own
-    # enum): changed is the headline, identical is fine, added/removed
-    # are structural — badge TEXT carries identity as everywhere.
-    "changed": ("#f9efd2", "#6b4700"),
-    "identical": ("#e2eee5", "#17572c"),
-    "added": ("#e1ebf8", "#1b4a89"),
-    "removed": ("#f9e2de", "#9e1f16"),
 }
 
 #: Neutral pair for any status string outside BADGES — an unexpected
@@ -137,39 +119,14 @@ BADGES_FALLBACK = ("#eef1f4", "#57606a")
 VS_DEFAULT_ORDER = (
     "same", "differs", "no_default_in_inventory", "unknown_to_inventory")
 
-# the run pages' Switches heading links the switch index (the
-# other direction of the join) — one constant so every run page and the
-# site tests/check needles agree byte-for-byte.
-SWITCHES_HEAD = ('<h2>Switches · <a href="../../../switches/index.html">'
-                 "switch index</a></h2>")
+def _switches_head(root: str = "../../../") -> str:
+    """Switches section heading with a page-depth-relative link."""
+    return f'<h2>Switches · <a href="{root}switches/index.html">switch index</a></h2>'
 
 # the wall section heading, same one-constant rule — every run
 # page carries the section (figure-or-note), so the heading must agree
 # byte-for-byte across pages, tests and check needles.
 WALL_HEAD = "<h2>Wall loads (fort.44 wall-load section)</h2>"
-
-# the committed page-data join the release pages render from
-# (out/deltarun_pages/*.json, written by build_release_page_data.py over
-# the four gitignored-cache layer JSONs — adds the impact layer
-# and bumps the schema; the pages never read the cache, never
-# re-derive).  The public section name is "Release
-# reports"; it appears only in the muted traceability line.
-RELEASE_PAGE_SCHEMA = "catalog-deltarun-page/2"
-RELEASE_PAGES_DIR = "deltarun_pages"
-
-#: the release-axis dormancy switch : the axis (report pages,
-#: version-axis index, case screens, the landing's Releases section,
-#: the run pages' release-history row) is folded OUT of this
-#: delivery's site everywhere — its builders, staging helpers and
-#: the committed page-data joins all stay in the tree, one flip +
-#: re-wire away from returning as a shaped feature.  The run-page
-#: row is the one consumer that reads this switch directly (its
-#: honest-absence note must not render against an unshipped axis).
-_RELEASE_AXIS_LIVE = False
-
-# the version label lookup over the same pinned resolver (never
-# a git read at build time — provenance config, the axis-page pattern).
-_VERSION_BY_COMMIT = {c: v for v, c in RELEASE_VERSIONS}
 
 #: the tab icon — the plasma rule as a tile: the three brand
 #: chromatics as bars on navy (the brand gesture in miniature, not a
@@ -218,7 +175,7 @@ document.documentElement.classList.add("js");
 })();
 document.addEventListener("DOMContentLoaded", function () {
   "use strict";
-  // ---- the rail's open state is the USER'S (owner review, round 2) ----
+  // ---- the rail's open state is the USER'S ----
   // trees open and close ONLY by a click: the amber mark, the
   // scroll-spy and the fragment moves change the HIGHLIGHT, never
   // the tree.  The state persists per browser tab across pages; a
@@ -278,7 +235,7 @@ document.addEventListener("DOMContentLoaded", function () {
       },
     };
   })();
-  // ---- arrivals are QUIET (owner review, round 6) ----
+  // ---- arrivals are QUIET ----
   // the trees the user left open must LAND open on the next page,
   // not replay a collapse-and-expand over 0.28s (measured: every
   // page kind animated its arrival opens — the details' rAF-deferred
@@ -318,7 +275,7 @@ document.addEventListener("DOMContentLoaded", function () {
   void document.documentElement.offsetWidth;   // commit, then re-arm
   document.documentElement.classList.remove("no-anim");
   // ---- the tree's own disclosure animates like the sections ----
-  // (owner round 5b): the [open] attribute stays the semantic state;
+  // the [open] attribute stays the semantic state;
   // the .d-open class drives the SAME 0fr<->1fr grid transition on
   // the script's timing — opens animate from the toggle event, closes
   // animate FIRST and drop the attribute at transition end, and a
@@ -370,12 +327,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
   // ---- the toggles ----
   (function () {
-    // MARKER TOGGLES, LABEL NAVIGATES (owner review of round 2: the
+    // MARKER TOGGLES, LABEL NAVIGATES: the
     // row is a LINK to the landing's section again — the way back
     // home from deep pages; the 12px marker column is the toggle,
-    // the same discipline the group and family rows follow).  A
+    // the same discipline the group and family rows follow.  A
     // childless section hides its marker and keeps the pure link.
-    // OWNER ROUND 6: the label is a NAVIGATION first — on its own
+    // The label is a NAVIGATION first: on its own
     // page it jumps to its section with the tree's state untouched;
     // the toggle fires only once the URL already sits at the section
     // (the click after the jump), closing in place; from any other
@@ -398,7 +355,7 @@ document.addEventListener("DOMContentLoaded", function () {
         e.preventDefault();
         var m = (a.getAttribute("href") || "").match(/#(\\w+)$/);
         var isOpen = sec.classList.contains("open");
-        // OWNER ROUND 6: the label NAVIGATES FIRST.  Open and
+        // The rule: the label NAVIGATES FIRST.  Open and
         // elsewhere -> the jump with the tree untouched; only once
         // the URL already sits at this section — the click AFTER
         // the jump — does the label close the tree, staying put;
@@ -429,7 +386,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // a group/family label click on the page it names toggles that
     // tree in place instead of reloading — through the animated path
     // (every other label click navigates as always).  The own-page
-    // test reads PATHNAMES (the round-6 sweep): a stray fragment on
+    // test reads PATHNAMES: a stray fragment on
     // the URL must never turn the toggle into a reload
     document.querySelectorAll(".rail summary a.r-lab").forEach(
       function (a) {
@@ -446,7 +403,7 @@ document.addEventListener("DOMContentLoaded", function () {
     return c ? (c.textContent || "").replace(/[\\s\\u00a0]+/g, " ").trim() : "";
   }
   function numeric(s) {
-    var m = s.replace(/,/g, "").match(/-?\\d+(?:\\.\\d+)?(?:e-?\\d+)?/i);
+    var m = s.replace(/,/g, "").match(/-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?/i);
     return m ? parseFloat(m[0]) : null;
   }
   // ---- sort: click a column header, numeric-aware, stable ----
@@ -465,7 +422,7 @@ document.addEventListener("DOMContentLoaded", function () {
         rows.forEach(function (r, k) { r._k = k; });
         // numeric vs text mode is decided PER COLUMN, never per
         // pair — a per-pair mix is non-transitive and sorts to
-        // garbage (owner-seen: the Run column, where names carry
+        // garbage (one case: the Run column, where names carry
         // embedded numbers but MAST_U carries none).  A column goes
         // numeric only when EVERY non-missing cell is number-led with
         // no letters after the first number ("96\\u00d736" qualifies,
@@ -479,7 +436,7 @@ document.addEventListener("DOMContentLoaded", function () {
               if (!s || s === "\\u2014") return true;
               if (!/^-?\\d/.test(s)) return false;
               var m = s.replace(/,/g, "")
-                       .match(/^-?\\d+(?:\\.\\d+)?(?:e-?\\d+)?/i);
+                       .match(/^-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?/i);
               return !!m && !/[a-z]/i.test(s.slice(m[0].length));
             });
         rows.sort(function (a, b) {
@@ -565,7 +522,7 @@ document.addEventListener("DOMContentLoaded", function () {
   // on the landing, the current section is the last whose top passed
   // the band — the highlight and the band indicator follow the ONE
   // state; scrolling never touches the URL and NEVER the trees (the
-  // open state is the user's, round 2 — only the mark moves).
+  // open state is the user's: only the mark moves).
   (function () {
     // scope: SECTION toggles + their children only.  The run tree's
     // label anchors (class r-lab: marker toggles, label
@@ -627,13 +584,13 @@ document.addEventListener("DOMContentLoaded", function () {
     // EVERY child deepens, the first one included — the open
     // accordion already declares the position, and the trail agrees
     // with it ("Catalog › Switch index › Switches indexed" at the
-    // page top too; the two-level stand is retired). The
+    // page top). The
     // section crumb behaves like every section crumb — it takes the
     // LANDING's section anchor (read from the section toggle's own
     // href, so it stays correct anywhere the site lives); the
     // page-top jump is the rail child's job.  The deep crumbs are
     // script-built and CSS-hidden without the state, so every other
-    // page (and scripts-off) renders the ruled static form
+    // page (and scripts-off) renders the static form
     var bnav = document.querySelector(
       '.topbar .crumbs[aria-label="Breadcrumb"]');
     var bHere = bnav && bnav.querySelector(".c-here");
@@ -672,7 +629,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // amber treatment — on the landing the section toggle names the
     // body section; on the switch page the current child names an
     // anchored section.  Other pages' links name no body section —
-    // no highlight there (owner ruling)
+    // no highlight there
     function refreshHi() {
       var here = document.querySelector(".rail a.here");
       var target = null;
@@ -723,7 +680,7 @@ document.addEventListener("DOMContentLoaded", function () {
       if (target) {
         moveTo(target);
         // the section row navigated to OPENS its tree (additive —
-        // nothing else moves; owner review of round 2: jumping to a
+        // nothing else moves: jumping to a
         // section and opening its list is one act)
         var usec = target.closest(".r-sec");
         if (usec) railStore.open(usec);
@@ -826,7 +783,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
   })();
   // ---- the narrow-window menu: the band burger, content first ----
-  // the responsive-enough ruling (rework; stay-open model):
+  // the stay-open model:
   // below the breakpoint the CSS turns the menu into the band
   // burger's dropdown panel (html.js agents only).  The menu is a
   // WORKING PANEL, matching the desktop rail it folds — clicking an
@@ -911,8 +868,8 @@ html { scroll-behavior: smooth; }
 body { margin: 0; font: 14px/1.6 var(--font-sans);
        background: var(--bg); color: var(--ink);
        -webkit-font-smoothing: antialiased;
-       /* inherited text-level containment (the responsive-enough
-          ruling): a machine token longer than its line (run names,
+       /* inherited text-level containment: a long machine token
+          (run names,
           family/member chips, deck paths in prose) breaks mid-token
           rather than pushing the page wide; fires only when no break
           opportunity exists — normal prose wraps as always.  Elements
@@ -976,8 +933,8 @@ body { margin: 0; font: 14px/1.6 var(--font-sans);
 .rail a { display: block; color: var(--ink-soft); text-decoration: none;
           font-weight: 500; /* chrome keeps its own voice under the
                                global 600 link treatment */
-          /* the section rows are the LADDER'S ORIGIN (owner review
-             2026-11-10 round 4: Runs must sit exactly one step LEFT
+          /* the section rows are the LADDER'S ORIGIN (Runs must sit
+             exactly one step LEFT
              of its groups): border 2 + 12px marker = text at 14 —
              the tree below steps 12 from THERE (26/38/50).  The
              tree rows and the section children override this
@@ -990,8 +947,8 @@ body { margin: 0; font: 14px/1.6 var(--font-sans);
                 background: color-mix(in oklch, var(--ink) 4%, transparent); }
 .rail a.here { color: var(--ink); border-left-color: var(--amber);
                background: color-mix(in oklch, var(--amber) 8%, transparent); }
-/* the rail's open state (owner review of C, round 2 — the exclusive
-   accordion is RETIRED): sections open and close ONLY by the user's
+/* the rail's open state:
+sections open and close ONLY by the user's
    click, multiple sections may stand open together, and the state
    persists per browser tab; html.js (set by the head script before
    the body parses) closes everything at FIRST layout, then the
@@ -1004,7 +961,7 @@ body { margin: 0; font: 14px/1.6 var(--font-sans);
    the trick needs, and layout containment keeps the per-frame cost
    inside the rail.  Markers ship in the bytes, glyph-swapped by the
    same state (+ closed, − open), hidden entirely without scripting.
-   The OPEN state is the USER'S (owner review of C, round 2: trees
+   The OPEN state is the USER'S (trees
    never close but by a click — the amber mark and the scroll-spy
    move the HIGHLIGHT, never the tree): sections carry an .open
    class the script toggles and persists per browser tab; a section
@@ -1035,7 +992,7 @@ html.js[data-frag="switches"] .r-sec[data-sec="switches"] > .r-sub
    delay: instant on open, 0.28s on close) */
 html.js .r-sec:not(.open) .r-sub-in { visibility: hidden;
                                       transition: visibility 0s 0.28s; }
-/* the tree's own disclosure (owner round 5b: the group/family
+/* the tree's own disclosure (the group/family
    details animate EXACTLY like the sections): the wrapper carries
    the same 0fr<->1fr grid transition, the .d-open class drives the
    geometry on the script's timing (the [open] attribute stays the
@@ -1046,7 +1003,7 @@ html.js .r-sec:not(.open) .r-sub-in { visibility: hidden;
 html.js details:not(.d-open) > .d-sub { grid-template-rows: 0fr; }
 .d-sub-in { overflow: hidden; min-height: 0; contain: layout; }
 html.js details:not(.d-open) > .d-sub .d-sub-in { visibility: hidden; }
-/* ARRIVALS ARE QUIET (owner round 6): the load-time opens — the
+/* ARRIVALS ARE QUIET: the load-time opens, namely the
    per-tab store's apply, the page's own here-ancestry, the fragment
    stamp's handoff — commit WITHOUT the 0.28s disclosure animation:
    the tree lands open where the user left it instead of replaying a
@@ -1060,10 +1017,10 @@ html.no-anim .rail .r-sub, html.no-anim .rail .d-sub { transition: none; }
              /* section children (comparison pairs, switch groups)
                 share the GROUP column: one level under a section =
                 origin 26, the same step the run tree takes */
-/* the run tree (the ruled navigation shape): groups > families >
+/* the run tree (the navigation shape): groups > families >
    runs under the Runs toggle, shipped CLOSED with count-bearing
    labels.  ONE LADDER, uniform 12px steps from the section level
-   down (owner review 2026-11-10 round 4: the section row sits at
+   down (the section row sits at
    origin 14, so Runs is exactly one step LEFT of Example runs):
    sections 14 / groups 26 / families 38 / leaf dots 50 — the
    disclosure marker is a fixed-width inline-block, so the leaf
@@ -1076,7 +1033,7 @@ html.no-anim .rail .r-sub, html.no-anim .rail .d-sub { transition: none; }
    behavior, no script), a click on the marker or the row's own
    ground toggles the disclosure.  The count rides BESIDE the
    label (never floating at the rail's far edge) but YIELDS FIRST
-   (owner review 2026-11-10: a count must never cost the folder
+   (a count must never cost the folder
    its name): the summary wraps, the count drops to its own line
    under the name, and only a name that ALONE cannot hold the
    rail ellipsizes — the count itself never truncates */
@@ -1122,8 +1079,8 @@ html.no-anim .rail .r-sub, html.no-anim .rail .d-sub { transition: none; }
 .r-sub-in .r-fam a.r-run { padding-left: 22px; }
 /* the body's section title takes the menu's amber treatment:
    same marker + tint voice, the band hugging the title's own width
-   (this restores the original look — the owner preferred it over
-    the full-width band); the bar grows into the gutter and the
+   (a title-width band, never
+    the full width); the bar grows into the gutter and the
    vertical padding is margin-compensated, so the title's text never
    shifts and the page never reflows when the highlight moves */
 h2.sec-hi { border-left: 3px solid var(--amber);
@@ -1255,7 +1212,7 @@ section.rise { animation: rise both; animation-timeline: view();
               min-width: 8px; }
 
 /* ---- tables: the instrument, full canvas width ---- */
-/* Contained at EVERY width (the responsive-enough ruling): an over-wide
+/* Contained at EVERY width: an over-wide
    table scrolls inside its own box — the PAGE never scrolls sideways,
    not even at desktop (the runs table's ~1184px content only fits the
    canvas above ~1544px, so laptops and projectors scrolled the whole
@@ -1268,7 +1225,7 @@ table { border-collapse: collapse; width: 100%; font-size: 13px;
 /* the AFFORDANCE (the containment's missing half): a thin, quiet,
    ALWAYS-VISIBLE scrollbar on every contained surface — a cropped
    column with no signal reads as broken content, not scrollable
-   content (owner-reported at 1024px: "the table is cropped and no
+   content (seen at 1024px: "the table is cropped and no
    horizontal scrollbar appears").  TWO MECHANISMS, STRICTLY
    SEPARATED — setting the standard scrollbar-width/color on the
    same element CANCELS the webkit pseudo styling in Chromium 121+
@@ -1335,18 +1292,16 @@ td.run-id { padding-top: 12px; padding-bottom: 12px; }
           letter-spacing: 0.02em; text-transform: uppercase; }
 /* the landing's runs section : the INVENTORY — one block per
    group (header with its source named — the examples carry their
-   fixed caption).  The block's payload is the STAT ROW (owner
-   review 2026-11-10: the counts were fine print; the numbers are
-   the inventory's headline): families + runs as large serif
+   fixed caption).  The block's payload is the STAT ROW (the numbers
+   are the inventory's headline): families + runs as large serif
    numerals with small mono labels, the verdict badges baseline-
    right, a compact verdict bar in the legend's own dot palette
-   (the global meter's language at group scale — counts ride the
+   (the global meter's language at group scale: counts ride the
    badges, color never alone), and the analysis fingerprint as the
    quiet provenance line.  The per-family tables live on the group
-   pages (checkpoint B) — the fam-h/table rules stay for that
-   return */
+   pages; the fam-h/table rules stay for that */
 .run-grp { margin: 30px 0 0; }
-/* the type voices (owner review of C, round 4): NAMES carry the
+/* the type voices: NAMES carry the
    serif voice (the h1's own — group labels are names, not UI chrome),
    LABELS carry the mono voice (the h2's, a step down), PROSE the
    serif of p.sub.  The sans stays the body/UI voice alone. */
@@ -1358,7 +1313,7 @@ td.run-id { padding-top: 12px; padding-bottom: 12px; }
                     color: var(--ink-faint); font-weight: 400;
                     letter-spacing: 0.01em; }
 .run-grp table.runs { margin-top: 0; }
-/* the group page's family blocks (checkpoint B): the family NAME in
+/* the group page's family blocks: the family NAME in
    the serif voice over its quiet count and verdict chips */
 .fam-blk { margin: 30px 0 0; }
 .fam-blk h3.fam-h { font: 600 15px/1.4 var(--font-serif);
@@ -1411,7 +1366,7 @@ p.ncat { margin: 18px 0 0; padding: 8px 12px;
            border-radius: var(--r-1); color: var(--ink-soft); }
 .teacher p { font-family: var(--font-serif); font-size: 15px;
              line-height: 1.65; }
-/* bold inside serif prose rides the REAL semibold face (the audit's
+/* bold inside serif prose rides the REAL semibold face (the rule:
    rule: no synthesized weights, ever — the vendored 600s make every
    b and every semibold anchor a true face in all three voices) */
 .sub b, .teacher b { color: var(--ink); font-weight: 600; }
@@ -1421,9 +1376,9 @@ p.vlegend { margin: 8px 0 0; font: 500 11px/1.8 var(--font-mono);
             color: var(--ink-soft); letter-spacing: 0.02em; }
 p.vlegend .rdot { margin: 0 5px 0 12px; }
 p.vlegend .rdot:first-child { margin-left: 0; }
-/* the user-seat build moment (the determinism rule): a wall
+/* the build moment of a user's catalog (the determinism rule): a wall
    clock rides ONLY a build that carries user groups, handed down by
-   the CLI — proven bytes never see it */
+   the CLI; proven bytes never see it */
 p.built-at { margin: 14px 0 0; font: 500 11px/1.6 var(--font-mono);
              color: var(--ink-faint); letter-spacing: 0.02em; }
 ul.skips { margin: 0 0 20px; padding-left: 20px; color: var(--ink-soft);
@@ -1450,7 +1405,7 @@ details.unset summary:hover {
   color: var(--ink); border-color: var(--ink-soft);
   background: color-mix(in oklch, var(--ink) 4%, var(--surface)); }
 details.unset summary:hover::after { color: var(--ink); }
-/* contained like the tables (same ruling): an over-long nowrap name
+/* contained like the tables: an over-long nowrap name
    scrolls inside the block, never the page */
 .unset-names { overflow-x: auto; margin: 10px 0 0;
                columns: 240px 4; column-gap: 28px;
@@ -1656,7 +1611,7 @@ def chip(status: str, count: int) -> str:
 
 
 def badge(verdict: str | None) -> str:
-    v = verdict or "—"
+    v = verdict or "unknown"
     bg, fg = BADGES.get(verdict, BADGES_FALLBACK)
     return f'<span class="badge" style="background:{bg};color:{fg}">{html.escape(v)}</span>'
 
@@ -1671,8 +1626,8 @@ def url(path: str) -> str:
 #: ---- the shell (Console redesign): topbar + rail + canvas ----------
 #: rail sections: key, label, href-from-root; this turns the rail
 #: into an EXCLUSIVE accordion: each section's sub-menu renders under
-#: its link.  The RUN LIST moved under Runs (the old bottom "Runs"
-#: block is gone); the comparisons/release children mirror their
+#: its link.  The run list sits under Runs; the comparisons children
+#: mirror their
 #: canvas sections (labels and hrefs from the same data, injected by
 #: main() via _RAIL_EXTRA); the switch children are the page's own
 #: section anchors (_SWITCH_ANCHORS, same-page form on the switch
@@ -1687,8 +1642,7 @@ _RAIL_SECTIONS = (
     # landing's own section 03 like comparisons. The
     # bare same-URL href made the browser RELOAD the page — fragments
     # also give the stamp something to follow.
-    # THREE sections : the release axis is dormant this
-    # delivery — its rail entry and pages fold back with the axis.
+    # THREE sections: Runs, Comparisons, Switch index.
     ("runs", "Runs", "index.html#top"),
     ("comparisons", "Comparisons", "index.html#comparisons"),
     ("switches", "Switch index", "index.html#switches"),
@@ -1704,7 +1658,7 @@ _SWITCH_ANCHORS = (
     ("Provenance", "provenance"),
 )
 _RAIL_RUNS: list[dict] = []
-#: the run tree (the ruled navigation shape): [(group_slug,
+#: the run tree (the navigation shape): [(group_slug,
 #: group_label, [(family, [run, ...])])] in display order — first-seen
 #: families follow the sorted run walk, so the order is deterministic
 #: without a re-sort; the SLUG (the group's address) rides along for
@@ -1713,18 +1667,18 @@ _RAIL_TREE: list[tuple[str, str, list[tuple[str, list[dict]]]]] = []
 _RAIL_EXTRA: dict[str, list[tuple[str, str]]] = {}
 _RAIL_META = ""
 #: the (group, family) pairs that own FAMILY PAGES this build
-#: (checkpoint B: every cataloged family with a real family directory
+#: (every cataloged family with a real family directory
 #: gets one — the base-anchored home of its deck and member table;
 #: main() fills the set before any page renders)
 _FAM_PAGES: set[tuple[str, str]] = set()
-#: the deck-carrying families (owner review of C): (group, family) ->
+#: the deck-carrying families: (group, family) ->
 #: (member A, member B), both family-relative — each renders an
 #: "A/B comparison" item under its family in the rail tree (the deck
 #: is the family's property; the item is its discovery, the tooltip
 #: its pair).  main() fills it before any page renders.
 _RAIL_AB: dict[tuple[str, str], tuple[str, str]] = {}
 
-#: rail verdict dots — pushed apart for separation (the color
+#: rail verdict dots, pushed apart for separation (the color
 #: difference must be clearly visible), each still >=3:1 against the
 #: paper bg (the UI-part contrast bar).  The landing's legend names
 #: exactly this palette; the BADGES text inks stay darker (their
@@ -1763,14 +1717,14 @@ def _rail(active: str, root: str, active_run: str | None = None,
         kids: list[str] = []
         stamped = False
         if key == "runs":
-            # the run tree (the ruled navigation shape): Runs >
+            # the run tree (the navigation shape): Runs >
             # groups > families > runs — disclosure is native
             # <details>, shipped CLOSED (the closed tree IS the
             # compact inventory: labels carry their counts; the
             # active run's ancestry opens at first layout, and
             # scripts-off keeps every node natively openable).
             # MARKER TOGGLES, LABEL NAVIGATES: the group label anchors
-            # the GROUP PAGE (checkpoint B; class r-lab — outside the
+            # the GROUP PAGE (class r-lab, outside the
             # run-leaf highlight machinery, its own here state when the
             # group page IS the page); family labels anchor the FAMILY
             # PAGES when they exist (every cataloged family with a real
@@ -1812,7 +1766,7 @@ def _rail(active: str, root: str, active_run: str | None = None,
                         fam_lab = (f'<span class="s-lab">'
                                    f"{html.escape(fam)}</span>")
                     # the family's own A/B deck rides as an item UNDER
-                    # its family (owner review of C: the tree is the
+                    # its family (the tree is the
                     # deck's discovery; the transparent dot keeps the
                     # leaf column — it is not a run and carries no
                     # verdict).  The comparison page marks THIS item.
@@ -1904,7 +1858,7 @@ def _rail(active: str, root: str, active_run: str | None = None,
                       + sub + "</div>\n")
     foot = (f'<div class="rail-foot">{_RAIL_META}</div>\n' if _RAIL_META
             else "")
-    # the menu body wrapper (the responsive-enough ruling): below the
+    # the menu body wrapper: below the
     # breakpoint, with scripting, the whole menu is the band burger's
     # dropdown panel; scripts off (or desktop) render the full
     # menu exactly as before
@@ -1923,7 +1877,7 @@ def _rail(active: str, root: str, active_run: str | None = None,
 #: root the rail links use) — relative url(), zero network, file://
 #: proof at every depth, identical rendering on every OS.  Real faces
 #: only (sans 400/600, serif 400 + italic + 600, mono 400/500/600/700)
-#: — no synthesized weights, ever (the round-5 audit's detector: the
+#: No synthesized weights, ever (the proof: the
 #: 600s for all three voices ship, so every semibold anchor and every
 #: bold-in-prose is a true face).
 _LATIN_RANGE = ("U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,"
@@ -2055,51 +2009,30 @@ def fmt_bytes(n: int) -> str:
 
 def species_cell(species: list[str] | None) -> str:
     if not species:
-        return "—"
+        return "none"
     return f'{len(species)} <span class="mono">({html.escape(" ".join(species))})</span>'
 
 
 def catalog_stamp(runs: list[dict]) -> str:
-    """The landing's build stamp — static, always visible, no scripts.
+    """The landing's build stamp: static HTML, always visible, no scripts.
 
-    Two honest facts in one paragraph: WHAT this catalog was built
-    from (computed per build, so a rebuild over another runs tree
-    states that tree's numbers) and WHEN the shipped lineage was cut
-    (from the committed data/build-stamp.json, bumped by the
-    maintainer's release act — never a wall clock, which would break
-    the byte-identical rebuild proof).  The rebuild command named is
-    the one-command path (package README, 'The catalog in depth').
+    One paragraph stating what this catalog was built from (computed
+    per build, so a rebuild over another runs tree states that
+    tree's numbers), the package version, and the rebuild command
+    (the one-command path, package README, 'The catalog in depth').
     """
     families = sorted({r.get("run_family") or r.get("machine", "?")
                        for r in runs})
     hashes = sorted({r["code_git"] for r in runs if r.get("code_git")})
-    code = ", ".join(short_md5(h) for h in hashes) if hashes else "—"
-    try:
-        stamp = json.loads(
-            (HERE / "data" / "build-stamp.json").read_text(encoding="utf-8"))
-        shipped = str(stamp.get("date", "unknown"))
-    except (OSError, ValueError):
-        shipped = "unknown"
+    code = (", ".join(html.escape(short_md5(h)) for h in hashes)
+            if hashes else "none")
     return (
         '<p class="sub">Catalog stamp: built from <b>' + str(len(runs))
         + "</b> runs across <b>" + str(len(families)) + "</b> families · "
-        'code git <span class="mono">' + code + "</span> · shipped "
-        + html.escape(shipped) + " · solps-reader "
+        'code git <span class="mono">' + code + "</span> · solps-reader "
         + solps_reader.__version__ + " · rebuild: "
         '<span class="mono">solps-reader catalog build</span></p>\n'
     )
-
-
-#: the run-table head — one constant so every family table on the
-#: landing (and any future surface) renders the same columns
-_RUNS_THEAD = (
-    "<thead><tr><th>Run</th>"
-    '<th>Convergence<a class="fn" href="#footnotes" '
-    'title="Heuristic on active monitors (footnote below)">†</a></th>'
-    '<th class="num">Grid</th><th>Species</th><th>Code (fort.44 git)</th>'
-    '<th>Wall loads<a class="fn" href="#footnotes" '
-    'title="Per-element SI (footnote below)">‡</a></th></tr></thead>\n'
-)
 
 
 def _run_row(r: dict, root: str = "") -> str:
@@ -2110,7 +2043,8 @@ def _run_row(r: dict, root: str = "") -> str:
     slashes; each part carries its own %2B-safe quoting); `root` is
     the page's own depth prefix (the landing's tables sit at "")."""
     grid = r.get("grid") or {}
-    grid_s = f'{grid.get("nx", "—")}×{grid.get("ny", "—")}' if grid else "—"
+    grid_s = (f'{grid.get("nx", "none")}×{grid.get("ny", "none")}'
+             if grid else "none")
     return (
         "<tr>"
         f'<td class="run-id"><span class="runname">'
@@ -2121,8 +2055,8 @@ def _run_row(r: dict, root: str = "") -> str:
         f"<td>{badge(r.get('verdict') or 'unknown')}</td>"
         f'<td class="num">{grid_s}</td>'
         f"<td>{species_cell(r.get('species'))}</td>"
-        f'<td class="mono">{html.escape(r.get("code_git") or "—")}</td>'
-        f"<td>{'yes' if r.get('has_wall_loads') else '—'}</td>"
+        f'<td class="mono">{html.escape(r.get("code_git") or "none")}</td>'
+        f"<td>{'yes' if r.get('has_wall_loads') else 'none'}</td>"
         "</tr>"
     )
 
@@ -2144,7 +2078,7 @@ def _recorded_comps_html(recorded: list[dict]) -> str:
                 f'<td><a class="mono" href="{href}">'
                 f"{html.escape(a)} vs {html.escape(b)}</a></td>"
                 f'<td class="mono">{html.escape(a)} -&gt; {html.escape(b)}</td>'
-                f'<td class="num">{rc.get("n_figures", "—")}</td>'
+                f'<td class="num">{rc.get("n_figures", "none")}</td>'
                 "</tr>")
         else:
             skips.append(f'<span class="mono">{html.escape(a)} vs '
@@ -2175,7 +2109,7 @@ def build_index(runs: list[dict], comparisons: list[dict],
     # the landing's runs section is the INVENTORY : one block
     # per group — label, named source, family/run counts, the verdict
     # summary, the group's analysis fingerprint.  The per-family
-    # tables live on the group pages (checkpoint B); the order here
+    # tables live on the group pages; the order here
     # is first-seen over the display-ordered runs — deterministic
     # without a re-sort.
     groups = groups or []
@@ -2191,7 +2125,7 @@ def build_index(runs: list[dict], comparisons: list[dict],
     grp_html = []
     for gslug, g in by_group.items():
         meta = grp_meta.get(gslug, {})
-        src = meta.get("path") or "the shipped reference set"
+        src = meta.get("path") or "the public example runs"
         n_fams, n_runs = len(g["fams"]), sum(
             len(fr) for fr in g["fams"].values())
         gtally = Counter((r.get("verdict") or "unknown").lower()
@@ -2208,7 +2142,7 @@ def build_index(runs: list[dict], comparisons: list[dict],
                    f'<span class="mono">{fp}</span></p>\n' if fp else "")
         grp_html.append(
             f'<div class="run-grp" id="g-{html.escape(gslug)}">\n'
-            # the block's label OPENS THE GROUP PAGE (checkpoint B):
+            # the block's label OPENS THE GROUP PAGE:
             # the family tables + the group's filter live there; this
             # landing block stays the orientation (counts, verdicts,
             # fingerprint)
@@ -2256,15 +2190,15 @@ def build_index(runs: list[dict], comparisons: list[dict],
     if not has_user:
         teacher_html = (
             '<div class="teacher">\n'
-            "<p><b>This catalog carries the shipped reference set, and "
+            "<p><b>This catalog carries the public example runs, and "
             "it can carry yours.</b>  Remember a runs folder with "
             '<span class="mono">solps-reader catalog add &lt;runs-folder&gt;'
             "</span> (each subfolder is a run family), then rebuild with "
             '<span class="mono">solps-reader catalog build</span>: your '
             "runs join the site beside the examples, which always stay "
-            "last in order, labeled as the reference set.</p>\n"
+            "last in order.</p>\n"
             "</div>\n")
-    # the build moment — a wall clock rides ONLY a user-seat build
+    # the build moment: a wall clock rides ONLY a user's build
     # that carries user groups (the determinism rule); the gate
     # and the maintainer --in-tree path never hand one down
     built_line = (f'<p class="built-at">built at '
@@ -2290,8 +2224,8 @@ def build_index(runs: list[dict], comparisons: list[dict],
                   f"</span>{v}"
                   for v in ("plateaued", "near-plateau", "evolving",
                             "static")) + "</p>\n")
-    # family comparisons section (checkpoint C, owner display round
-    # 1): the heavy deck TABLE stays retired, but the section carries
+    # family comparisons section: no deck table here; the section
+    # carries
     # a LIGHT DECK INDEX — one link line per deck-carrying family
     # (the family-qualified name → its comparison page, the pair's
     # member names beside) so the section orients instead of reading
@@ -2338,10 +2272,7 @@ def build_index(runs: list[dict], comparisons: list[dict],
     # section 03 — the citation -> runs direction at section rank
     # ("sections, not columns").  Every number renders from the
     # artifact's own counts block — the same join the switch page's
-    # honest-absence ledger renders, never re-derived here.  The
-    # release reports section that ranked 03 is DORMANT this delivery
-    # the committed page-data joins and the builders stay
-    # in the tree; the site stops emitting pages and section.
+    # honest-absence ledger renders, never re-derived here.
     switches_section = ""
     if switchsets:
         sc = switchsets["counts"]
@@ -2367,7 +2298,7 @@ def build_index(runs: list[dict], comparisons: list[dict],
     head = (
         '<p class="kicker">SOLPS-ITER · run catalog</p>\n'
         "<h1>Run catalog</h1>\n"
-        + ('<p class="sub">The shipped reference set beside your '
+        + ('<p class="sub">The public example runs beside your '
            "cataloged run folders · manifests and verdicts generated "
            "deterministically from the run files · wall-load data read "
            "from the fort.44 section no official tool consumes.</p>\n"
@@ -2394,7 +2325,8 @@ def build_index(runs: list[dict], comparisons: list[dict],
         "active monitors (time bases and never-computed traces excluded); "
         "always check the physics.</p>\n"
         '<p><span class="fnmark">‡</span> Wall tallies are per-element SI '
-        "rates/powers (particles s⁻¹, W; units audited in FORMATS.md), "
+        "rates/powers (particles s⁻¹, W; units per the solver manual, "
+        "solps.tex :5064-5067), "
         "read from the fort.44 section no official tool consumes.</p>\n"
         '<p>Generated by <span class="mono">catalog/build_catalog.py</span>: '
         "static, zero-server, byte-reproducible.</p>\n"
@@ -2406,7 +2338,7 @@ def build_index(runs: list[dict], comparisons: list[dict],
 def build_group_page(gslug: str, glabel: str,
                      fams: list[tuple[str, list[dict]]],
                      meta: dict) -> str:
-    """The GROUP PAGE (the landing redesign, checkpoint B): the
+    """The GROUP PAGE: the
     group's own home — one block per family with its member table
     and the family-page link, under ONE aggregating filter whose
     scope is the whole group.  Reached from the landing's inventory
@@ -2414,7 +2346,7 @@ def build_group_page(gslug: str, glabel: str,
     landing (the backlink chain's top).  Every number renders from
     the index's own run entries — nothing re-derived."""
     n_runs = sum(len(fr) for _, fr in fams)
-    src = meta.get("path") or "the shipped reference set"
+    src = meta.get("path") or "the public example runs"
     tally = Counter((r.get("verdict") or "unknown").lower()
                     for _, fr in fams for r in fr)
     chips = " ".join(chip(v, n) for v, n in
@@ -2471,7 +2403,7 @@ def build_group_page(gslug: str, glabel: str,
         "re-derived.</footer>\n")
     return page(f"{glabel} · SOLPS-ITER run catalog", head, body,
                 root="../", active="runs", active_group=gslug,
-                crumbs=((html.escape(glabel), None),))
+                crumbs=((glabel, None),))
 
 
 def _deck_equal(a: str, b: str) -> bool:
@@ -2498,7 +2430,7 @@ _REAL_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?$")
 def vs_base_section(ss_entry: dict | None, fam_deck: dict | None,
                     fam_href: str | None,
                     fam_deck_present: bool = True) -> str:
-    """The run page's VS-BASE DELTA (checkpoint B): what this run's
+    """The run page's VS-BASE DELTA: what this run's
     own deck changes against the family base — overrides (value
     differs), additions (the base does not set it) and unsettings
     (the base sets it, this run's file does not — absent means NOT
@@ -2552,14 +2484,14 @@ def vs_base_section(ss_entry: dict | None, fam_deck: dict | None,
     for k in added:
         rows.append(
             f'<tr><td class="mono">{html.escape(k)}</td>'
-            "<td>— not set</td>"
+            "<td>not set</td>"
             f'<td class="mono">{html.escape(own[k])}</td>'
             "<td>added</td></tr>")
     for k in unset:
         rows.append(
             f'<tr><td class="mono">{html.escape(k)}</td>'
             f'<td class="mono">{html.escape(base[k])}</td>'
-            "<td>— not set</td>"
+            "<td>not set</td>"
             "<td>unset</td></tr>")
     n_ov, n_ad, n_un = len(overrides), len(added), len(unset)
     return (
@@ -2583,7 +2515,7 @@ def build_family_page(gslug: str, glabel: str, fam: str,
                       deck_path: str | None, comparison: dict | None,
                       base_deck: dict | None,
                       self_run_html: str | None = None) -> str:
-    """The FAMILY PAGE (checkpoint B): the family's own home — the
+    """The FAMILY PAGE: the family's own home.  The
     BASE ANCHOR (the baserun deck rendered ONCE per family, the
     deck-page role this page inherits) over the member table; the
     A/B comparison deck links from here when one stands.  Single
@@ -2591,12 +2523,12 @@ def build_family_page(gslug: str, glabel: str, fam: str,
     carries its one row.  The backlink chain: brand → the group
     page → this page → each run page."""
     n = len(fam_rows)
-    machine = fam_rows[0].get("machine", "—")
+    machine = fam_rows[0].get("machine", "none")
     verd = " ".join(chip(v, k) for v, k in sorted(
         Counter((r.get("verdict") or "unknown").lower()
                 for r in fam_rows).items(), key=lambda kv: -kv[1]))
-    # the family's own address IS its group-qualified name (owner
-    # review of C): the run pages show theirs, the family page shows
+    # the family's own address IS its group-qualified name:
+    # the run pages show theirs, the family page shows
     # its own — one naming discipline, and the qualified form is what
     # a family colliding across two groups needs to stay distinct
     qualified = f"{gslug}/{fam}"
@@ -2618,7 +2550,7 @@ def build_family_page(gslug: str, glabel: str, fam: str,
             "each run page's Switches section carries its full "
             "state).</p>\n")
     if comparison is not None and comparison.get("deck"):
-        # owner review of C: the deck's presence on the family page is
+        # The deck's presence on the family page is
         # its own BLOCK (an h2, the page's section voice) with a mono
         # link naming the pair — the site's identifier-link voice, an
         # obvious affordance rather than prose with a quiet anchor
@@ -2634,9 +2566,9 @@ def build_family_page(gslug: str, glabel: str, fam: str,
             "(its state diff; the same comparison stands under this "
             "family in the rail).</p>\n")
     elif comparison is not None:
-        # the skipped deck's honest home (checkpoint C): with the deck
-        # table retired from the landing's Comparisons section, the
-        # family page states its own recorded skip reason, verbatim
+        # the skipped deck's honest home: the landing's Comparisons section
+        # carries no deck table, so the family page states its own recorded
+        # skip reason, verbatim
         parts.append(
             "<h2>Family A/B comparison</h2>\n"
             '<p class="sub">not generated: '
@@ -2650,7 +2582,7 @@ def build_family_page(gslug: str, glabel: str, fam: str,
         "<th>Wall</th></tr></thead>\n"
         f"<tbody>\n{rows}\n</tbody>\n</table>\n")
     if self_run_html is not None:
-        # the closing zone (D-172): a folder that is itself a run
+        # the closing zone: a folder that is itself a run
         # carries its own dossier here, AFTER the members table and
         # the base deck; families that are not runs render exactly as
         # they always did (the section is None)
@@ -2662,8 +2594,8 @@ def build_family_page(gslug: str, glabel: str, fam: str,
     return page(
         f"{qualified} · SOLPS-ITER run catalog", head, "\n".join(parts),
         root="../../", active="runs", active_fam=(gslug, fam),
-        crumbs=((html.escape(glabel), f"{url(gslug)}/index.html"),
-                (html.escape(qualified), None)))
+        crumbs=((glabel, f"{url(gslug)}/index.html"),
+                (qualified, None)))
 
 
 def kv_rows(pairs: list[tuple[str, str]]) -> str:
@@ -2673,12 +2605,14 @@ def kv_rows(pairs: list[tuple[str, str]]) -> str:
 
 
 def short_md5(md5: str | None) -> str:
+    """The first twelve letters of an md5; a file the builders did
+    not hash (too big) is named so, never a bare mark."""
     if not md5:
-        return "—"
+        return "not hashed"
     return f"{md5[:12]}…"
 
 
-#: sparkline geometry ruling: fixed viewBox, hairline stroke in
+#: sparkline geometry: fixed viewBox, hairline stroke in
 #: the site's de-emphasis ink (CSS rule on .spark polyline above), y from
 #: the series min/max ONLY — presentation-layer scaling of the manifest's
 #: JSON values; no hand-written numbers enter the markup.
@@ -2692,10 +2626,10 @@ def sparkline_svg(name: str, values: list[float]) -> str:
     SVG's accessible name via role="img").  X maps record index over the
     kept series; Y maps (value - min) / (max - min); a degenerate span
     (all kept values equal) draws the mid-line rather than dividing by
-    zero.  An empty series is an honest "—", never fabricated geometry.
+    zero.  An empty series is an honest "none", never fabricated geometry.
     """
     if len(values) < 2:
-        return "—"
+        return "none"
     vmin, vmax = min(values), max(values)
     vspan = vmax - vmin
     pts = []
@@ -2724,7 +2658,7 @@ def spark_absence_note(conv: dict) -> str:
     """honest-absence note: a run whose manifest carries no
     sparklines block (the guard-skipped ramping_drifts, or a verdict-
     bearing manifest built before sparklines existed) states the absence with the
-    skip reason VERBATIM from the manifest — wording follows the dated ruling ("figure" -> "sparklines"); never a blank."""
+    skip reason VERBATIM from the manifest (the wording names sparklines, never figure); never a blank."""
     reason = (conv.get("absent") or conv.get("skipped")
               or conv.get("error")
               or "no sparklines block recorded in the manifest")
@@ -2755,7 +2689,7 @@ def wall_figure_or_note(wg: dict | None) -> str:
             'loading="lazy" decoding="async">'
             "<figcaption>Wall contour (R–Z) and per-segment loading; every "
             "number on this page comes from the manifest JSON, units per "
-            "FORMATS.md (solps.tex :5044-5082).</figcaption></figure>"
+            "the solver manual (solps.tex :5044-5082).</figcaption></figure>"
         )
     verdict = wg.get("verdict")
     if verdict == "no-wall-data":
@@ -2775,7 +2709,7 @@ def wall_figure_or_note(wg: dict | None) -> str:
 
 
 def input_deck_section(m: dict, deck: dict, title: str = "Input deck") -> str:
-    """the deck block — since checkpoint B the FAMILY page's base
+    """the deck block: the FAMILY page's base
     anchor (rendered once per family; the run pages carry the
     vs-base delta instead).
 
@@ -2800,18 +2734,44 @@ def input_deck_section(m: dict, deck: dict, title: str = "Input deck") -> str:
     return (
         f"<h2>{title}</h2>\n"
         + kv_rows([
-            ("family", f'<span class="mono">{html.escape(str(deck.get("run_family") or "—"))}</span>'),
-            ("deck", f'<span class="mono">{html.escape(str(deck.get("name") or "—"))} · '
-                     f'{html.escape(str(m.get("input_deck") or "—"))}</span>'),
+            ("family", f'<span class="mono">{html.escape(str(deck.get("run_family") or "none"))}</span>'),
+            ("deck", f'<span class="mono">{html.escape(str(deck.get("name") or "none"))} · '
+                     f'{html.escape(str(m.get("input_deck") or "none"))}</span>'),
             ("geometry", geom_s),
-            ("files", f'{deck.get("file_count", "—")} files, '
-                      f'{fmt_bytes(deck.get("total_bytes") or 0)} total'),
-            ("linkage", html.escape(str(deck.get("note") or "—"))),
+            ("files", (f'{deck["file_count"]} files, '
+                       f'{fmt_bytes(deck.get("total_bytes") or 0)} total')
+                      if deck.get("file_count") is not None else "not counted"),
+            ("linkage", html.escape(str(deck.get("note") or "none"))),
         ])
         + ('<table>\n<thead><tr><th>Deck file</th><th class="num">Size</th>'
            "<th>MD5 (short)</th></tr></thead>\n"
            f"<tbody>\n{rows}\n</tbody>\n</table>" if rows else "")
     )
+
+
+def provenance_rows(f44: dict, f46: dict) -> list[tuple[str, str]]:
+    """The fact sheet's fort.44 and fort.46 rows from the manifest's
+    two blocks.  A file the run did not give (absent, or not read)
+    is named in plain words, and so is a stamp the file did not
+    carry: never a bare mark."""
+    def mono(v) -> str:
+        return f'<span class="mono">{html.escape(str(v))}</span>'
+    rows: list[tuple[str, str]] = []
+    for label, block, tail in (("fort.44", f44, ""),
+                                ("fort.46", f46, "triangles")):
+        if not block.get("version"):
+            rows.append((label, "not read for this run"))
+            continue
+        line = (f"version {mono(block['version'])}, "
+                + (f"git {mono(block['git_hash'])}"
+                   if block.get("git_hash")
+                   else "git not stamped in the file"))
+        if tail:
+            line += (f", {block['ntri']} {tail}"
+                     if block.get("ntri") is not None
+                     else f", {tail} not read")
+        rows.append((label, line))
+    return rows
 
 
 def default_cell(e: dict) -> str:
@@ -2825,14 +2785,14 @@ def default_cell(e: dict) -> str:
     no-default rows stay the visual headline); a prose default
     (`^See description`, the measured forms) renders as prose,
     never number-like; a null default and the unknown names (key
-    absent — they sit in the ledger below) both render an em dash,
-    never a guess.
+    absent: they sit in the ledger below) both render "none", never
+    a guess and never a bare mark.
     """
     if "default" not in e:
-        return '<td class="ddef">—</td>'
+        return '<td class="ddef">none</td>'
     d = e["default"]
     if d is None:
-        return '<td class="ddef">—</td>'
+        return '<td class="ddef">none</td>'
     d = str(d)
     if d.startswith("See description"):
         return f'<td class="ddef ddef-prose">{html.escape(d)}</td>'
@@ -2847,11 +2807,12 @@ def default_span(d) -> str:
     beside the anchor name (run chips unchanged).  Same shape-driven
     styling as default_cell, but NO mute: same-ness is per run-entry and
     this row aggregates many runs — nothing here is redundant with a
-    chip.  Wording is "documented default" (owner ruling 2026-09-29:
-    the inventory is 3.0.10 while the decks span older code).
+    chip.  Wording is "documented default" (the switch inventory
+    is 3.0.10 while the decks span older code); a switch without a
+    documented default reads "documented default: none".
     """
     if d is None:
-        return '<span class="ddef">documented default —</span>'
+        return '<span class="ddef">documented default: none</span>'
     d = str(d)
     if d.startswith("See description"):
         return (f'<span class="ddef ddef-prose">documented default '
@@ -2860,7 +2821,8 @@ def default_span(d) -> str:
 
 
 def switches_section(entry: dict | None,
-                     absent_reason: str | None = None) -> str:
+                     absent_reason: str | None = None,
+                     root: str = "../../../") -> str:
     """the run page's Switches block (run -> switches direction).
 
     Rendered ONLY from the run's out/switchsets.json entry — nothing is
@@ -2886,7 +2848,7 @@ def switches_section(entry: dict | None,
         reason = (html.escape(str(absent_reason)) if absent_reason
                   else 'no entry for this run in <span class="mono">'
                        'out/switchsets.json</span>')
-        return (SWITCHES_HEAD + "\n"
+        return (_switches_head(root) + "\n"
                 f'<p class="sub">Not assessed: {reason}.</p>')
     switches = entry["switches"]
     tallies = Counter(e["vs_default"] for e in switches.values())
@@ -2920,7 +2882,7 @@ def switches_section(entry: dict | None,
         for i, (name, e) in enumerate(switches.items())
     )
     parts = [
-        SWITCHES_HEAD,
+        _switches_head(root),
         '<p class="sub">Switches the run\'s effective <span class="mono">b2mn.dat</span> '
         "sets, joined to the documented defaults: values verbatim from "
         '<span class="mono">out/switchsets.json</span> (schema '
@@ -2937,7 +2899,7 @@ def switches_section(entry: dict | None,
     ]
     # commented-out switches (the '#'NAME rule): rows gone, count
     # dropped, one grey line under the table plus a two-column table
-    # naming each excluded switch and its value — the exclusion is
+    # naming each excluded switch and its value; the exclusion is
     # visible and answerable, never silent.  The naming table's first
     # column reuses first_w, so its Value column sits exactly under
     # the switch table's.  Additive: a clean deck renders nothing.
@@ -3041,7 +3003,7 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
         for n, runs in unknown.items())
     ledger = " · ".join(f"{badge(v)} {counts.get(v, 0)}" for v in VS_DEFAULT_ORDER)
     # the site-wide commented-out count rides the same ledger when any
-    # exist (plain text, not a badge: it is not a vs_default class) —
+    # exist (plain text, not a badge: it is not a vs_default class),
     # the ledger stays the one place a reader reconciles every entry
     n_commented = counts.get("commented_out_switches", 0)
     if n_commented:
@@ -3056,7 +3018,7 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
         "read-only from <span class=\"mono\">out/switchsets.json</span> "
         '(schema <span class="mono">' + html.escape(switchsets["schema"])
         + ").  One ledger over every cataloged run: whichever groups this "
-        "build carries (your folders and the shipped reference set alike "
+        "build carries (your folders and the public example runs alike "
         "), all of their switches sit in the one table below.</p>"
     )
     toolbar = (
@@ -3138,19 +3100,21 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
             ("values", "verbatim from each run's effective "
                        '<span class="mono">b2mn.dat</span>: whole-file '
                        "resolution per the artifact's rules block"),
-            ("defaults", "Documented defaults verbatim from the pinned "
-                         "inventory below, which documents SOLPS-ITER "
-                         "3.0.10; decks from older code may differ"),
+            ("defaults", "Documented defaults verbatim from the "
+                         "inventory below; decks from other code states "
+                         "may differ"),
             ("artifact", 'documented-switch artifact '
                          f'<span class="mono">out/switchsets.json</span>, '
                          f'md5 <span class="mono">{artifact_md5}</span>'),
-            ("inventory", f'<span class="mono">{html.escape(prov["path"])}</span> '
-                          f'(schema <span class="mono">'
-                          f'{html.escape(prov["schema"])}</span>), md5 '
-                          f'<span class="mono">{prov["md5"]}</span>'),
-            ("rendering rules", '<span class="mono">catalog/FORMATS.md</span> '
-                                "§ “SwitchView switch-view + "
-                                "documented-defaults rules”"),
+            ("inventory", (f'absent: {html.escape(prov["reason"])} '
+                           f'({html.escape(prov["remedy"])})'
+                           if prov.get("origin") == "absent" else
+                           f'{html.escape(prov["origin"])} '
+                           f'(schema <span class="mono">'
+                           f'{html.escape(prov["schema"])}</span>), md5 '
+                           f'<span class="mono">{prov["md5"]}</span>')),
+            ("rendering rules", '<span class="mono">catalog/build_switchsets.py</span> '
+                                "(switch-view + documented-defaults rules)"),
         ]) + "\n</section>",
         '<footer>Generated by <span class="mono">catalog/build_catalog.py</span> '
         "from the inverted_index of <span class=\"mono\">out/switchsets.json</span> "
@@ -3167,7 +3131,7 @@ def build_recorded_compare_page(
     figures in the summary's own field order, everything from the
     index.json recorded_comparisons entry; the deck is staged, never
     recomputed).  ``codes`` carries the two legs' fort.44 git stamps
-    from the runs' index entries (the recorded pair's release-comparison
+    from the runs' index entries (the pair's code-state comparison
     role): when they differ, the CODE-DELTA line
     names both — equal stamps render nothing."""
     a, b = rc["a"], rc["b"]
@@ -3177,7 +3141,7 @@ def build_recorded_compare_page(
         'loading="lazy" decoding="async">'
         "<figcaption><span class=\"mono\">" + html.escape(k) + "</span>: A "
         "(left) vs B (middle) on a shared color scale, B−A (right) "
-        'diverging; staged deck artifact, md5 <span class="mono">'
+        'diverging; staged picture, md5 of its pixels <span class="mono">'
         + short_md5((files.get(f"{k}.png") or {}).get("md5"))
         + "</span></figcaption></figure>"
         for k in rc.get("fields") or []
@@ -3197,12 +3161,14 @@ def build_recorded_compare_page(
             "include the code's contribution, not only input "
             "differences"))
     kv += [
-        ("figures", f'{rc.get("n_figures", "—")} field figures'),
-        ("summary", f'{rc.get("summary_lines", "—")} lines: staged '
-                    "verbatim below"),
+        ("figures", f'{rc["n_figures"]} field figures'
+                    if rc.get("n_figures") is not None else "not recorded"),
+        ("summary", f'{rc["summary_lines"]} lines: staged verbatim below'
+                    if rc.get("summary_lines") is not None
+                    else "not recorded"),
         ("deck", f'<span class="mono">{html.escape(str(rc.get("deck")))}</span>'
                  f": {len(files)} files, md5-pinned in index.json"),
-        ("note", html.escape(str(rc.get("note") or "—"))),
+        ("note", html.escape(str(rc.get("note") or "none"))),
     ]
     head = (
         '<p class="kicker">Catalog · recorded A/B comparison</p>\n'
@@ -3239,9 +3205,9 @@ def build_comparison_page(comp: dict, deck_root: Path,
     (the CLI's catalog order te, ti, ne, na_k..., po), not filename
     order — na_10 would sort between na_1 and na_2.
 
-    The deck is the FAMILY'S PROPERTY (checkpoint C, the two-homes
+    The deck is the FAMILY'S PROPERTY (the two-homes
     rule): the page marks its own A/B ITEM under its family in the
-    rail tree (owner review of C — the tree is the deck's discovery)
+    rail tree (the tree is the deck's discovery)
     and carries the lineage crumb chain (Catalog > group > family)
     like every other family-owned page.
     """
@@ -3254,7 +3220,7 @@ def build_comparison_page(comp: dict, deck_root: Path,
         'loading="lazy" decoding="async">'
         "<figcaption><span class=\"mono\">" + html.escape(k) + "</span>: A "
         "(left) vs B (middle) on a shared color scale, B−A (right) "
-        'diverging; staged deck artifact, md5 <span class="mono">'
+        'diverging; staged picture, md5 of its pixels <span class="mono">'
         + short_md5((files.get(f"{k}.png") or {}).get("md5"))
         + "</span></figcaption></figure>"
         for k in comp.get("fields") or []
@@ -3271,13 +3237,16 @@ def build_comparison_page(comp: dict, deck_root: Path,
         kv_rows([
             ("A (before)", f'<span class="mono">{html.escape(pair_a)}</span>'),
             ("B (after)", f'<span class="mono">{html.escape(pair_b)}</span>'),
-            ("figures", f'{comp.get("n_figures", "—")} field figures '
-                        "(4 + ns: te, ti, ne, po + one na per species)"),
-            ("summary", f'{comp.get("summary_lines", "—")} lines: staged '
-                        "verbatim below"),
+            ("figures", (f'{comp["n_figures"]} field figures '
+                         "(4 + ns: te, ti, ne, po + one na per species)")
+                        if comp.get("n_figures") is not None
+                        else "not recorded"),
+            ("summary", f'{comp["summary_lines"]} lines: staged verbatim below'
+                        if comp.get("summary_lines") is not None
+                        else "not recorded"),
             ("deck", f'<span class="mono">{html.escape(str(comp.get("deck")))}</span>'
                      f": {len(files)} files, md5-pinned in index.json"),
-            ("note", html.escape(str(comp.get("note") or "—"))),
+            ("note", html.escape(str(comp.get("note") or "none"))),
         ]),
         "<h2>Diff summary (diff_summary.txt, verbatim)</h2>",
         f'<pre class="mono">{html.escape(summary)}</pre>',
@@ -3287,1094 +3256,25 @@ def build_comparison_page(comp: dict, deck_root: Path,
         'artifact of <span class="mono">build_diff_decks.py</span> (SOLPS-Reader '
         "state diff), never recomputed.</footer>",
     ]), root="../../../", active="runs", active_ab=(gslug, fam_name),
-        crumbs=((html.escape(glabel or gslug), f"{url(gslug)}/index.html"),
-                (html.escape(fam_name), f"{url(gslug)}/{url(fam_name)}/index.html"),
+        crumbs=((glabel or gslug, f"{url(gslug)}/index.html"),
+                (fam_name, f"{url(gslug)}/{url(fam_name)}/index.html"),
                 ("A/B comparison", None)))
-
-
-def _stamp_line(s: dict) -> str:
-    """one header stamp + its resolution as a text line.
-
-    Everything after the em dash renders from the codediff JSON's own
-    fields: a resolved stamp names its repo/commit/subject; every other
-    state renders the block's `note` VERBATIM (the layer's own honest
-    sentence — dirty / unresolved / no-stamp / read-error).
-    """
-    res = s.get("resolution") or {}
-    head = (f'<span class="mono">{html.escape(str(s.get("file")))} '
-            f'git {html.escape(str(s.get("git_stamp") or "—"))}</span>')
-    if res.get("state") == "resolved":
-        hit = res["hit"]
-        return (f"{head} — resolved in "
-                f'<span class="mono">{html.escape(hit["repo"])}</span> '
-                f'({html.escape(hit["commit"][:12])}…, '
-                f'“{html.escape(hit["subject"])}”)')
-    return f"{head} — {html.escape(str(res.get('note') or res.get('state')))}"
-
-
-def _codediff_side(which: str, side: dict | None) -> list[str]:
-    """one case side's code state as honest <li> lines."""
-    if not side:
-        return [f"<li>{which} side: no codediff block recorded</li>"]
-    st = side.get("side_state")
-    if st == "extracted":
-        out = [f"<li>{which} side: extracted — stamps read from its "
-                "run dir(s), with each stamp's resolution:</li>"]
-        for run in side.get("runs") or []:
-            out.append(
-                f'<li><span class="mono">{html.escape(run["run"])}</span>'
-                + "".join(f"<br>&nbsp;&nbsp;{_stamp_line(s)}"
-                          for s in run.get("stamps") or [])
-                + "</li>")
-        return out
-    if st == "skipped":
-        return [f"<li>{which} side: skipped "
-                f'(<span class="mono">{html.escape(str(side.get("skip_kind")))}</span>)'
-                f" — {html.escape(str(side.get('reason')))}</li>"]
-    return [f"<li>{which} side: {html.escape(str(st))} — "
-            f"{html.escape(str(side.get('note')))}</li>"]
-
-
-def _deck_side(which: str, side: dict | None) -> str:
-    """one case side's deck outcome as one honest line."""
-    if not side:
-        return f"{which} side: no deck block recorded"
-    oc = side.get("outcome")
-    if oc == "extracted":
-        conv = side.get("convergence") or {}
-        verdicts = ", ".join(
-            f'<span class="mono">{html.escape(run)}</span>: '
-            f"{badge((v or {}).get('verdict'))}"
-            for run, v in sorted(conv.items()))
-        return f"{which} side: extracted — {verdicts or 'no run dirs'}"
-    if oc == "skipped":
-        return (f"{which} side: skipped "
-                f'(<span class="mono">{html.escape(str(side.get("skip_kind")))}</span>)'
-                f" — {html.escape(str(side.get('skip_reason')))}")
-    return f"{which} side: {html.escape(str(oc))} — {html.escape(str(side.get('note')))}"
-
-
-def _fmt_stat(v: float | None) -> str:
-    """One recorded float as a compact display form (3 significant
-    digits — a rendering of the JSON value, never a new number)."""
-    return "—" if v is None else f"{v:.3g}"
-
-
-def _card_code_line(code: dict) -> str:
-    """The analyzed card's version-jump line: stamp_pairs where both
-    sides resolved (repo, short commits, compare link); else the one
-    present side's own stamps, compact — the honest absence rides the
-    audit layer's verbatim side sentences."""
-    pairs = code.get("stamp_pairs") or []
-    if pairs:
-        return "\n".join(
-            f'<p class="sub"><span class="mono">{html.escape(p["repo"])}</span> '
-            f'<span class="mono">{html.escape(p["old"]["commit"][:12])}…</span> → '
-            f'<span class="mono">{html.escape(p["new"]["commit"][:12])}…</span>'
-            + (f' · <a href="{html.escape(p["compare_url"])}">compare</a>'
-               if p.get("compare_url") else "")
-            + "</p>"
-            for p in pairs)
-    # one-sided: the present side's stamps, deduped by repo (first wins)
-    for side in ("new", "old"):
-        blk = code.get(side) or {}
-        seen: dict[str, str] = {}
-        for r in blk.get("runs") or []:
-            for s in r.get("stamps") or []:
-                res = s.get("resolution") or {}
-                repo = ((res.get("hit") or res.get("base") or {}).get("repo"))
-                label = str(repo or s.get("kind") or s.get("file"))
-                seen.setdefault(label, s["git_stamp"])
-        if seen:
-            other = "old" if side == "new" else "new"
-            chips = " · ".join(
-                f'<span class="mono">{html.escape(k)}</span> '
-                f'<span class="mono">{html.escape(v)}</span>'
-                for k, v in seen.items())
-            return (f'<p class="sub">{side}-side stamps: {chips}'
-                    + f' — {other} side not comparable (see audit)</p>')
-    return ""
-
-
-def _conv_chips(conv: dict | None) -> str:
-    """Convergence-at-a-glance: one badge per side, null honest."""
-    conv = conv or {}
-    out = []
-    for side in ("old", "new"):
-        v = (conv.get(side) or {}).get("verdict")
-        out.append(f"{side} {badge(v)}")
-    return " · ".join(out)
-
-
-def _impact_rows(run: dict) -> list[str]:
-    """Per-field rows for one analyzed run: delta stats (two-sided) or
-    the says-so side stats (one-sided) — values from the page-data's
-    impact block, rendered never re-derived."""
-    two = run.get("comparison") == "two-sided"
-    rows = []
-    for f in run.get("fields") or []:
-        name = f["field"]
-        if two:
-            d = f.get("delta_stats") or {}
-            am = d.get("argmax") or {}
-            argmax = ((f'({am.get("ix")}, {am.get("iy")})')
-                      if am.get("ix") is not None else "—")
-            rows.append(
-                f'<tr><td class="mono">{html.escape(name)}</td>'
-                f'<td class="num">{_fmt_stat(d.get("max_abs_rel"))}</td>'
-                f'<td class="num">{_fmt_stat(d.get("mean_abs_rel"))}</td>'
-                f'<td class="num">{argmax}</td></tr>')
-        else:
-            s = f.get("side_stats") or {}
-            rows.append(
-                f'<tr><td class="mono">{html.escape(name)}</td>'
-                f'<td class="num">{_fmt_stat(s.get("min"))}</td>'
-                f'<td class="num">{_fmt_stat(s.get("max"))}</td>'
-                f'<td class="num">{_fmt_stat(s.get("mean"))}</td></tr>')
-    return rows
-
-
-def _wall_card(c: dict) -> str:
-    """Layer 1: the wall-load deck's card block — per-run
-    target-load tables (two-sided: flux AND density deltas with area
-    changes flagged, never normalized; one-sided: the present side's
-    loads + the fetch-to-compare note and driver command) and the case's
-    wall figure.  Rendered from the page-data's wall block only."""
-    wall = c.get("wall")
-    if not wall:
-        return ""
-    parts = ["<h4>Wall loads — fort.44 target rows</h4>"]
-    for r in wall.get("runs") or []:
-        if r.get("comparison") == "two-sided":
-            parts.append(
-                f'<p class="sub"><span class="mono">{html.escape(r.get("run") or "")}</span>'
-                " — both sides: per-loaded-row deltas (densities stay "
-                "per-side, areas are compared never normalized)</p>"
-                '<table class="comps">\n<thead><tr><th>Row</th>'
-                '<th class="num">area old→new [m²]</th>'
-                '<th class="num">flux old→new [s⁻¹]</th>'
-                '<th class="num">Δflux rel</th>'
-                '<th class="num">Δdens rel</th></tr></thead>\n<tbody>\n'
-                + "\n".join(
-                    _wall_delta_row(x) for x in r.get("rows") or [])
-                + "\n</tbody>\n</table>")
-        elif r.get("comparison") == "one-sided":
-            one = r.get("one_sided") or {}
-            side = one.get("side")
-            side_blk = (r.get("wall") or {}).get(side) or {}
-            rows = side_blk.get("loaded_rows_si") or []
-            parts.append(
-                f'<p class="sub"><span class="mono">{html.escape(r.get("run") or "")}</span>'
-                f' — {html.escape(one.get("note") or "")}'
-                f' (old side: {html.escape(str(one.get("absent_side_outcome")))})'
-                f'; {html.escape(str(one.get("absent_side_reason") or ""))}</p>'
-                f'<p class="sub">driver: <code class="mono">'
-                f'{html.escape(one.get("driver_command") or "")}</code></p>'
-                '<table class="comps">\n<thead><tr><th>Row</th>'
-                '<th class="num">area [m²]</th>'
-                '<th class="num">flux [s⁻¹]</th>'
-                '<th class="num">density [m⁻² s⁻¹]</th></tr></thead>\n'
-                "<tbody>\n"
-                + "\n".join(_wall_load_row(x) for x in rows)
-                + "\n</tbody>\n</table>")
-        else:
-            parts.append(
-                f'<p class="sub"><span class="mono">{html.escape(r.get("run") or "")}</span>'
-                f" — {html.escape(r.get('note') or 'no wall data')}</p>")
-    fig = wall.get("figure")
-    if fig:
-        name = Path(fig["path"]).name
-        parts.append(
-            f'<figure><img src="{url(name)}" alt="wall loads {html.escape(name)}" '
-            f'loading="lazy" decoding="async">'
-            "<figcaption>target loads per release side — the wall deck's "
-            'own figure (existing conventions); staged artifact, md5 '
-            f'<span class="mono">{short_md5(fig.get("md5"))}</span></figcaption>'
-            "</figure>")
-    return "\n".join(parts)
-
-
-def _wall_delta_row(x: dict) -> str:
-    """One two-sided wall row: old→new areas and fluxes VERBATIM from
-    the wall block, deltas as recorded rel values; an area change is
-    flagged, never normalized away."""
-    o, n = x.get("old"), x.get("new")
-    area = ("—" if not o or not n else
-            f'{o["area_m2"]:.2f}→{n["area_m2"]:.2f}'
-            + (" ⚠" if x.get("area_changed") else ""))
-    flux = ("—" if not o or not n else
-            f'{o["particle_flux_s1"]:.2e}→{n["particle_flux_s1"]:.2e}')
-    return (f'<tr><td class="mono">{x.get("row")}'
-            f'{" · " + str((o or n or {}).get("isrftype")) if o or n else ""}'
-            f'</td><td class="num">{area}</td>'
-            f'<td class="num">{flux}</td>'
-            f'<td class="num">{_fmt_stat(x.get("flux_rel"))}</td>'
-            f'<td class="num">{_fmt_stat(x.get("density_rel"))}</td></tr>')
-
-
-def _wall_load_row(x: dict) -> str:
-    """One one-sided wall row — the present side's own loaded-row
-    values, verbatim (density — when the area is unknown/zero)."""
-    dens = x.get("particle_flux_density_m2_s1")
-    dens_txt = f"{dens:.2e}" if dens is not None else "—"
-    return (f'<tr><td class="mono">{x.get("row")} · {x.get("isrftype")}'
-            f'</td><td class="num">{x.get("area_m2")}</td>'
-            f'<td class="num">{x.get("particle_flux_s1"):.2e}</td>'
-            f'<td class="num">{dens_txt}</td></tr>')
-
-
-def _release_card(c: dict) -> str:
-    """Layer 1: one ANALYZED case card — version jump, impact
-    numbers, convergence chips per side, one embedded summary figure
-    (or the deck record's honest skip lines when none exists)."""
-    code, decks = c.get("code") or {}, c.get("decks") or {}
-    analysis = c.get("analysis") or {}
-    parts = [f'<h3>{html.escape(c["name"])} {badge(c["status"])}</h3>']
-    line = _card_code_line(code)
-    if line:
-        parts.append(line)
-    runs = analysis.get("runs") or []
-    deck = decks.get("deck")
-    for r in runs:
-        one_sided = r.get("one_sided")
-        if r.get("comparison") == "two-sided":
-            head = ("max |Δ|/|A| per field (A = old side) — the summary "
-                    "figure field is the most-moved one")
-            cols = ("<th>Field</th><th class=\"num\">max rel</th>"
-                    '<th class="num">mean rel</th><th class="num">argmax</th>')
-        else:
-            head = (html.escape(str((one_sided or {}).get("note")
-                                   or "one-sided stats"))
-                    + f' (old side: {html.escape(str((one_sided or {}).get("absent_side_outcome") or "?"))})'
-                    + " — min/max/mean of the present side")
-            cols = ("<th>Field</th><th class=\"num\">min</th>"
-                    '<th class="num">max</th><th class="num">mean</th>')
-        parts.append(
-            f'<p class="sub"><span class="mono">{html.escape(r.get("run") or "")}</span>'
-            f" — convergence: {_conv_chips(r.get('convergence'))}</p>"
-            f'<p class="sub">{head}</p>'
-            '<table class="comps">\n<thead><tr>' + cols +
-            "</tr></thead>\n<tbody>\n"
-            + "\n".join(_impact_rows(r))
-            + "\n</tbody>\n</table>")
-    # the ONE summary figure (the deck's most-moved field panel, the
-    # page-data's recorded selection) — or the honest no-deck lines
-    sel = analysis.get("summary_figure") or {}
-    if deck and sel.get("field"):
-        deck_dir = Path(deck["deck"]).name
-        files = deck.get("files") or {}
-        k = sel["field"]
-        basis = ("most-moved field (max rel "
-                 f'{_fmt_stat(sel.get("max_abs_rel"))})'
-                 if sel.get("selected_by") == "most_moved"
-                 else "deck's first field (no two-sided stats)")
-        parts.append(
-            f'<figure><img src="{url(deck_dir)}/{url(k)}.png" '
-            f'alt="state diff field {html.escape(k)}" loading="lazy" decoding="async">'
-            "<figcaption><span class=\"mono\">" + html.escape(k) + "</span> — "
-            "old (left) vs new (middle) on a shared color scale, "
-            'difference (right) diverging — the pair deck\'s '
-            f"{basis}; staged deck artifact, md5 <span class=\"mono\">"
-            + short_md5((files.get(f"{k}.png") or {}).get("md5"))
-            + "</span>; the full deck rides this case's audit block</figcaption>"
-            "</figure>")
-    else:
-        skips = ([_deck_side("old", decks.get("old")),
-                  _deck_side("new", decks.get("new"))]
-                 + [f'A/B pair <span class="mono">{html.escape(s["run"])}</span>: '
-                    f"{html.escape(s['skipped'])}"
-                    for s in decks.get("skipped_pairs") or []]
-                 + [f'<span class="mono">{html.escape(u["run"])}</span> ({u["side"]}): '
-                    f"{html.escape(u['skipped'])}"
-                    for u in decks.get("unmatched") or []])
-        parts.append('<p class="sub">No A/B state deck:</p>\n'
-                     '<ul class="skips">\n'
-                     + "\n".join(f"<li>{l}</li>" for l in skips if l)
-                     + "\n</ul>")
-    # the wall-load deck's block (tables + figure) — rendered
-    # only when the join carries the wall layer (additive key).
-    wall_html = _wall_card(c)
-    if wall_html:
-        parts.append(wall_html)
-    return '<div class="card">\n' + "\n".join(parts) + "\n</div>"
-
-
-def _case_audit(c: dict, deck_base: Path) -> str:
-    """Layer 2: one case's full audit, collapsed — the publish
-    narrative, the code delta (stamps + diffstats verbatim),
-    and the whole deck (summary verbatim + every panel)."""
-    code, decks = c.get("code") or {}, c.get("decks") or {}
-    parts = []
-    pairs = code.get("stamp_pairs") or []
-    for p in pairs:
-        parts.append(
-            kv_rows([
-                ("repo", f'<span class="mono">{html.escape(p["repo"])}</span>'),
-                ("code", f'<span class="mono">{html.escape(p["old"]["commit"])}</span> '
-                         f'({html.escape(str(p["old"].get("version")))}) → '
-                         f'<span class="mono">{html.escape(p["new"]["commit"])}</span> '
-                         f'({html.escape(str(p["new"].get("version")))})'),
-                ("compare", (f'<a href="{html.escape(p["compare_url"])}">'
-                             f'{html.escape(p["compare_url"])}</a>')
-                            if p.get("compare_url") else "—"),
-            ])
-            + f'<pre class="mono">{html.escape(p.get("diffstat") or "")}</pre>')
-    parts.append('<ul class="skips">\n'
-                 + "\n".join(_codediff_side("old", code.get("old"))
-                             + _codediff_side("new", code.get("new")))
-                 + "\n</ul>")
-    deck = decks.get("deck")
-    if deck:
-        deck_dir = Path(deck["deck"]).name
-        files = deck.get("files") or {}
-        summary = (deck_base / deck["deck"]
-                   / "diff_summary.txt").read_text(encoding="utf-8")
-        conv = deck.get("convergence") or {}
-        parts.append(
-            kv_rows([
-                ("decked run", f'<span class="mono">{html.escape(deck["run"])}</span>'),
-                ("A (old)", f'<span class="mono">{html.escape(deck["a"])}</span>'),
-                ("B (new)", f'<span class="mono">{html.escape(deck["b"])}</span>'),
-                ("converged in both releases?",
-                 f'old {badge((conv.get("a") or {}).get("verdict"))} · '
-                 f'new {badge((conv.get("b") or {}).get("verdict"))}'),
-                ("figures", f'{deck.get("n_figures", "—")} field figures '
-                            f'({deck.get("summary_lines", "—")}-line summary '
-                            "staged verbatim below)"),
-            ])
-            + f'<pre class="mono">{html.escape(summary)}</pre>\n'
-            + "\n".join(
-                f'<figure><img src="{url(deck_dir)}/{url(k)}.png" '
-                f'alt="state diff field {html.escape(k)}" loading="lazy" decoding="async">'
-                "<figcaption><span class=\"mono\">" + html.escape(k) + "</span> — "
-                "old (left) vs new (middle) on a shared color scale, "
-                'difference (right) diverging; staged deck artifact, md5 '
-                '<span class="mono">'
-                + short_md5((files.get(f"{k}.png") or {}).get("md5"))
-                + "</span></figcaption></figure>"
-                for k in deck.get("fields") or []))
-    else:
-        parts.append('<p class="sub">No A/B state deck — sides recorded '
-                     "above.</p>")
-    return ('<details class="case">\n'
-            f'<summary>{html.escape(c["name"])}</summary>\n'
-            '<div class="pad">\n' + "\n".join(parts) + "\n</div>\n</details>")
-
-
-def build_release_page(rp: dict, deck_base: Path, stem: str | None = None) -> str:
-    """+ one release pair's report page as a triage
-    instrument — verdict, scorecard, audit one click away.
-
-    Layer 0 (masthead): the publish commit's own subject VERBATIM as
-    the one-sentence answer + the changed/identical ledger as chips +
-    the publish compare link; 12-char hash prefixes only.
-    Layer 1 (scorecard): ANALYZED case cards (version jump, per-field numbers, convergence chips per side, ONE embedded summary
-    figure — the deck's most-moved field panel, the page-data's
-    recorded selection) and MANIFEST-ONLY cases as one compact table
-    (name, short-md5 flip, status — one row each).
-    Layer 2 (audit, collapsed <details>, pure HTML): the full md5
-    table, per-case code deltas + publish narrative + the whole deck,
-    the doc/LOG range, the publish pair — full hashes live ONLY here.
-
-    Rendered ONLY from the committed page-data join
-    (out/deltarun_pages/<stem>.json, schema catalog-deltarun-page/2) —
-    every value, verdict and honest-absence sentence is that artifact's
-    own field rendered verbatim; nothing is recomputed from the git
-    history, the Zenodo records or the fetch cache.  The one thing read
-    at build time is a RECORDED deck's own diff_summary.txt (staged
-    verbatim, the comparison-page pattern — a staged artifact,
-    never recomputed) from the deck path the artifact records.
-    """
-    old, new = rp["old"], rp["new"]
-    cases = rp.get("cases") or []
-    analyzed = [c for c in cases
-                if (c.get("analysis") or {}).get("tier") == "analyzed"]
-    manifest_only = [c for c in cases if c not in analyzed]
-    c = rp.get("counts") or {}
-
-    # ---- Layer 0: the verdict (masthead)
-    subject = rp.get("publish_subject")
-    verdict = (f'<p class="verdict">{html.escape(subject)}</p>' if subject
-               else '<p class="verdict">publish commit subject not carried '
-                    "by any changed tarball's narrative — see the audit "
-                    "below</p>")
-    chips = "".join(
-        chip(k, v)
-        for k, v in (("changed", c.get("changed", 0)),
-                     ("identical", c.get("identical", 0)),
-                     ("added", c.get("added", 0)),
-                     ("removed", c.get("removed", 0))))
-    compare = (f' · <a href="{html.escape(rp["publish_compare_url"])}">'
-               "publish compare</a>"
-               if rp.get("publish_compare_url") else "")
-    head = (
-        # depth-2 page (site/deltarun/<stem>/) — the catalog root is two
-        # levels up (a bug repaired by protocol E pass:
-        # the old ../index.html pointed at a nonexistent deltarun/index)
-        '<p class="kicker">Catalog · release report</p>\n'
-        "<h1>Release report</h1>\n"
-        f'<p class="sub">Release-to-release regression over the public '
-        f'example runs — <span class="mono">{html.escape(old[:12])}…</span> → '
-        f'<span class="mono">{html.escape(new[:12])}…</span>{compare}</p>\n'
-        f'<p class="chips">{chips}</p>\n{verdict}'
-    )
-
-    # ---- Layer 1: scorecard
-    score = []
-    if analyzed:
-        score.append(f"<h2>Analyzed cases ({len(analyzed)})</h2>")
-        score.append(
-            '<p class="sub">Cases with at least one extracted side — '
-            "Per-field impact numbers and per-side convergence "
-            "before any figure; one summary figure per case (the deck's "
-            "most-moved field panel) when a pair deck exists.</p>")
-        score += [_release_card(c) for c in analyzed]
-    if manifest_only:
-        score.append(f"<h2>Manifest-only changes ({len(manifest_only)})</h2>")
-        score.append(
-            '<p class="sub">Changed by md5, neither side extracted — one '
-            "row each; the full narrative and code state ride the audit "
-            "below (12-char md5 prefixes here, full hashes there).</p>")
-        row_buf = []
-        for x in manifest_only:
-            x_t = next((t for t in rp.get("tarballs") or []
-                        if t["name"] == x["name"]), None)
-            md5_cell = ("—" if x_t is None else
-                        f'{short_md5(x_t["old_md5"])} → '
-                        f'{short_md5(x_t["new_md5"])}')
-            row_buf.append(
-                "<tr>"
-                f'<td class="mono">{html.escape(x["name"])}</td>'
-                f'<td class="mono">{md5_cell}</td>'
-                f"<td>{badge(x['status'])}</td>"
-                "</tr>")
-        rows = "\n".join(row_buf)
-        score.append(
-            '<table class="comps">\n<thead><tr><th>Tarball</th>'
-            "<th>md5 (old → new)</th><th>Status</th></tr></thead>\n"
-            f"<tbody>\n{rows}\n</tbody>\n</table>")
-
-    # ---- Layer 2: the audit, collapsed
-    audit = []
-    audit.append(
-        "<details class=\"audit\">\n<summary>Publish pair</summary>\n"
-        '<div class="pad">\n'
-        + kv_rows([
-            ("old", f'<span class="mono">{html.escape(old)}</span>'),
-            ("new", f'<span class="mono">{html.escape(new)}</span>'),
-            ("publish compare",
-             (f'<a href="{html.escape(rp["publish_compare_url"])}">'
-              f'{html.escape(rp["publish_compare_url"])}</a>')
-             if rp.get("publish_compare_url") else "—"),
-            ("md5 files per side",
-             f'{rp.get("old_n_md5_files", "—")} → {rp.get("new_n_md5_files", "—")}'),
-        ])
-        + "\n</div>\n</details>")
-    # the driver's selection + budget record, verbatim from the
-    # join's `selection` block (absent for pre-driver joins — stated,
-    # never synthesized).
-    sel = rp.get("selection")
-    if sel:
-        fc = sel.get("fetch_counts") or {}
-        stages = "\n".join(
-            f'<li><span class="mono">{html.escape(str(s.get("stage")))}</span> '
-            f'{html.escape(str(s.get("script")))} '
-            f'<span class="sub">({html.escape(str(s.get("cite")))})</span> → '
-            f'<span class="mono">{html.escape(str(s.get("output")))}</span></li>'
-            for s in sel.get("stages") or [])
-        an = sel.get("analyze") or {}
-        audit.append(
-            '<details class="audit">\n<summary>Selection &amp; budget '
-            "(driver)</summary>\n"
-            '<div class="pad">\n'
-            + kv_rows([
-                ("command", f'<span class="mono">{html.escape(str(sel.get("command")))}</span>'),
-                ("old side", f'<span class="mono">{html.escape(str((sel.get("old") or {}).get("input")))}</span>'
-                 + (f' — version <span class="mono">{html.escape(str((sel.get("old") or {}).get("version")))}</span>'
-                    if (sel.get("old") or {}).get("version") else " — raw sha")),
-                ("new side", f'<span class="mono">{html.escape(str((sel.get("new") or {}).get("input")))}</span>'
-                 + (f' — version <span class="mono">{html.escape(str((sel.get("new") or {}).get("version")))}</span>'
-                    if (sel.get("new") or {}).get("version") else " — raw sha")),
-                ("analyze",
-                 f'{len(an.get("names") or [])} case(s)'
-                 + (" (default: the ITER families)" if an.get("default")
-                    else " (explicit)")),
-                ("budgets",
-                 f'per-tarball {int((sel.get("budgets") or {}).get("per_tarball", 0)) // (1 << 20)} MiB'
-                 f' / total {int((sel.get("budgets") or {}).get("total", 0)) // (1 << 20)} MiB'),
-                ("fetch", f'{fc.get("fetched", 0)} fetched / {fc.get("warm-cache", 0)} warm'
-                 f' / {fc.get("skipped", 0)} skipped'
-                 f' ({fc.get("downloaded_bytes", 0)} B downloaded)'),
-            ])
-            + '<p class="sub">Selected cases:</p>\n<ul class="skips">\n'
-            + "\n".join(f'<li><span class="mono">{html.escape(n)}</span></li>'
-                        for n in an.get("names") or [])
-            + "\n</ul>\n"
-            + '<p class="sub">Chain (every stage an existing script, cited):</p>\n'
-            + '<ul class="skips">\n' + stages + "\n</ul>\n"
-            + "\n</div>\n</details>")
-    else:
-        audit.append(
-            '<details class="audit">\n<summary>Selection &amp; budget '
-            "(driver)</summary>\n<div class=\"pad\">\n"
-            '<p class="sub">no driver record — this join predates the '
-            "one-command driver (built by the piecewise chain); the selection was the fetch script's "
-            "own --only</p>\n</div>\n</details>")
-    md5_rows = "\n".join(
-        "<tr>"
-        f'<td class="mono">{html.escape(t["name"])}</td>'
-        f"<td>{badge(t['status'])}</td>"
-        f'<td class="mono">{html.escape(t["old_md5"] or "—")}</td>'
-        f'<td class="mono">{html.escape(t["new_md5"] or "—")}</td>'
-        "</tr>"
-        for t in rp.get("tarballs") or [])
-    audit.append(
-        "<details class=\"audit\">\n"
-        f"<summary>Tarball md5 table ({len(rp.get('tarballs') or [])})</summary>\n"
-        '<div class="pad">\n'
-        '<p class="sub">Every published example tarball of the pair, both '
-        "side's md5 verbatim from the repo's own "
-        '<span class="mono">*.tar.gz.md5</span> pins (the Makefile publish '
-        "rule) — unchanged tarballs stay listed: identical is information.</p>"
-        '<table class="comps">\n<thead><tr><th>Tarball</th><th>Status</th>'
-        "<th>md5 (old)</th><th>md5 (new)</th></tr></thead>\n"
-        f"<tbody>\n{md5_rows}\n</tbody>\n</table>\n</div>\n</details>")
-    case_audit = []
-    for x in cases:
-        t = next((y for y in rp.get("tarballs") or []
-                  if y["name"] == x["name"]), {})
-        subjects = "\n".join(
-            f'<li><span class="mono">{html.escape(s["commit"][:12])}…</span> '
-            f"{html.escape(s['subject'])}</li>"
-            for s in t.get("subjects") or [])
-        block = _case_audit(x, deck_base)
-        if subjects:
-            block = block.replace(
-                '<div class="pad">\n',
-                '<div class="pad">\n<ul class="skips">\n' + subjects
-                + "\n</ul>\n", 1)
-        case_audit.append(block)
-    audit.append(
-        "<details class=\"audit\">\n"
-        f"<summary>Per-case code deltas + publish narrative ({len(cases)})"
-        "</summary>\n<div class=\"pad\">\n"
-        + "\n".join(case_audit)
-        + "\n</div>\n</details>")
-    ch = rp.get("changelog") or {}
-    if ch.get("n_entries"):
-        changelog_html = (
-            f'<pre class="mono">{html.escape(ch.get("text") or "")}</pre>')
-    else:
-        changelog_html = (
-            f'<p class="sub">none — the publish range carries '
-            f'{ch.get("n_entries", 0)} <span class="mono">'
-            f'{html.escape(str(ch.get("path")))}</span> entries.</p>')
-    audit.append(
-        "<details class=\"audit\">\n<summary>doc/LOG changelog range</summary>"
-        f"\n<div class=\"pad\">\n{changelog_html}\n</div>\n</details>")
-
-    sources = rp.get("sources") or {}
-    join_name = f"out/deltarun_pages/{stem}.json" if stem else \
-        "out/deltarun_pages/ (this pair's join)"
-    footer = (
-        '<footer>Generated by <span class="mono">catalog/build_catalog.py</span> '
-        "from the committed page-data join "
-        f'<span class="mono">{html.escape(join_name)}</span>'
-        + (f' (schema {html.escape(str(rp.get("schema")))})'
-           if rp.get("schema") else "")
-        + " over the diff + codediff + pairdecks + impact layers "
-        f'(<span class="mono">{html.escape(str(sources.get("diff")))}</span> …, '
-        "catalog/FORMATS.md) — every value on this page comes "
-        "from that artifact, never re-derived.</footer>")
-    return page(f"Release report {old[:8]} → {new[:8]}", head,
-                "\n".join(score + audit + [footer]),
-                root="../../", active="releases",
-                # no stem (synthetic fixtures) = no rail child to stamp
-                active_child=(f"deltarun/{url(stem)}/index.html"
-                              if stem else ""),
-                crumbs=(("Release reports", "index.html#releases"),
-                        (f"{html.escape(old[:12])}… → "
-                         f"{html.escape(new[:12])}…", None)))
-
-
-def stage_release_decks(rp: dict, pdir: Path, base: Path = HERE) -> int:
-    """stage every deck the page-data records into the release
-    page's dir — one subdir per deck, named after the deck's own
-    directory (per-case subdirs, so same-named field PNGs cannot collide
-    across cases).
-
-    The deck source path and the doctrine inventory (bytes +
-    md5) both come from the artifact; bytes are verified at copy time —
-    a recorded-but-missing or size-drifted source fails loudly (the
-    missing-input ruling).  Returns the number of decks staged.
-    """
-    n = 0
-    for c in rp.get("cases") or []:
-        deck = (c.get("decks") or {}).get("deck")
-        if not deck:
-            continue
-        deck_root = base / deck["deck"]
-        ddir = pdir / Path(deck["deck"]).name
-        ddir.mkdir(parents=True, exist_ok=True)
-        for name, entry in sorted((deck.get("files") or {}).items()):
-            src = deck_root / name
-            if not src.is_file() or src.stat().st_size != entry["bytes"]:
-                raise SystemExit(
-                    f"{src}: does not match the page-data inventory "
-                    f"({entry['bytes']} B) — regenerate the release layers "
-                    "before building the site")
-            shutil.copy2(src, ddir / name)
-        n += 1
-    return n
-
-
-def stage_wall_figures(rp: dict, pdir: Path, base: Path = HERE) -> int:
-    """stage every wall figure the page-data records into the
-    release page's dir (the stage_release_decks doctrine: bytes verified
-    at copy time, a drifted or missing source fails loudly).  Returns
-    the number of figures staged."""
-    n = 0
-    for c in rp.get("cases") or []:
-        fig = (c.get("wall") or {}).get("figure")
-        if not fig:
-            continue
-        src = base / fig["path"]
-        if not src.is_file() or src.stat().st_size != fig["bytes"]:
-            raise SystemExit(
-                f"{src}: does not match the page-data inventory "
-                f"({fig['bytes']} B) — regenerate the release layers "
-                "before building the site")
-        shutil.copy2(src, pdir / src.name)
-        n += 1
-    return n
-
-
-def build_version_axis_page(
-        releases: list[tuple[str, dict]],
-        case_hist: dict[str, dict] | None = None) -> str:
-    """the version-axis index — the pinned resolver axis, every
-    BUILT release pair with its verdict line, and every unbuilt axis pair
-    as an honest cell carrying the exact driver command for copy.
-
-    Rendered from the resolver table pinned in the driver
-    (build_release_report.RELEASE_VERSIONS — provenance config, like
-    BADGES; never re-derived from git at build time) + the committed
-    page-data joins.  A join matches an axis pair iff its (old, new)
-    commits equal the pair's pinned commits — 12-char prefixes on this
-    page, full hashes stay inside each report's own audit.  Joins built
-    from raw shas the table does not name get their own honest section.
-
-    adds the Case histories section (case_hist = the
-    case_history_view output; computed from `releases` when not given):
-    one row per tarball in the union of the joins' md5 tables, linking
-    its screen with the stability verdict.
-    """
-    by_commit = {c: v for v, c in RELEASE_VERSIONS}
-    joins = {(rp["old"], rp["new"]): (stem, rp) for stem, rp in releases}
-
-    axis_rows = "\n".join(
-        "<tr>"
-        f'<td><span class="mono">{html.escape(v)}</span></td>'
-        f'<td class="mono">{html.escape(c[:12])}…</td>'
-        "</tr>"
-        for v, c in RELEASE_VERSIONS)
-
-    pair_rows = []
-    built_on_axis: set[tuple[str, str]] = set()
-    for i, (va, ca) in enumerate(RELEASE_VERSIONS):
-        for vb, cb in RELEASE_VERSIONS[i + 1:]:     # axis order: old < new
-            hit = joins.get((ca, cb))
-            if hit:
-                stem, rp = hit
-                built_on_axis.add((ca, cb))
-                subject = rp.get("publish_subject")
-                verdict = (html.escape(subject) if subject
-                           else '<span class="sub">publish subject not '
-                                "carried by the narrative</span>")
-                pair_rows.append(
-                    "<tr>"
-                    f'<td class="mono">{html.escape(va)} → {html.escape(vb)}</td>'
-                    f'<td><a href="{url(stem)}/index.html">report</a></td>'
-                    f"<td>{verdict}</td>"
-                    "</tr>")
-            else:
-                cmd = (f"../.venv/bin/python build_release_report.py "
-                       f"{va} {vb}")
-                pair_rows.append(
-                    "<tr>"
-                    f'<td class="mono">{html.escape(va)} → {html.escape(vb)}</td>'
-                    '<td><span class="sub">not built</span></td>'
-                    f'<td><code class="mono">{html.escape(cmd)}</code>'
-                    "</td>"
-                    "</tr>")
-    raw_rows = []
-    for (old, new), (stem, rp) in sorted(joins.items()):
-        if (old, new) in built_on_axis:
-            continue
-        subject = rp.get("publish_subject")
-        verdict = (html.escape(subject) if subject
-                   else '<span class="sub">publish subject not carried '
-                        "by the narrative</span>")
-        va, vb = by_commit.get(old), by_commit.get(new)
-        names = " → ".join(html.escape(x or f"{c[:12]}…")
-                           for x, c in ((va, old), (vb, new)))
-        raw_rows.append(
-            "<tr>"
-            f'<td class="mono">{names}</td>'
-            f'<td><a href="{url(stem)}/index.html">report</a></td>'
-            f"<td>{verdict}</td>"
-            "</tr>")
-
-    n_built = len(built_on_axis) + len(raw_rows)
-    head = (
-        # depth-1 page (site/deltarun/) — the catalog root is one level up
-        '<p class="kicker">Catalog · release version axis</p>\n'
-        "<h1>Release version axis</h1>\n"
-        '<p class="sub">The pinned version axis and every release pair on '
-        "it — built reports first (the publish commit's own subject as the "
-        "verdict line), the exact one-command build for the rest.  The "
-        "driver's --analyze selection defaults to the ITER families; the "
-        "fetch budget is decided at selection time.</p>\n"
-        f'<p class="chips">{chip("versions", len(RELEASE_VERSIONS))}'
-        f'{chip("pairs on axis", len(RELEASE_VERSIONS) * (len(RELEASE_VERSIONS) - 1) // 2)}'
-        f'{chip("built reports", n_built)}</p>'
-    )
-    body = (
-        "<h2>Versions</h2>\n"
-        '<table class="comps">\n<thead><tr><th>Version</th>'
-        "<th>Publish commit</th></tr></thead>\n<tbody>\n"
-        + axis_rows
-        + "\n</tbody>\n</table>\n"
-        + "<h2>Version pairs</h2>\n"
-        + '<p class="sub">Not-built cells carry the exact driver command '
-        "for copy (default selection = the ITER families of that pair; "
-        "narrow with --analyze, widen the budgets deliberately).</p>\n"
-        + '<table class="comps">\n<thead><tr><th>Pair</th><th>Report</th>'
-        + "<th>Verdict / build</th></tr></thead>\n<tbody>\n"
-        + "\n".join(pair_rows)
-        + "\n</tbody>\n</table>\n"
-        + ("<h2>Reports built off the pinned axis</h2>\n"
-           '<p class="sub">Joins whose commits the resolver table does not '
-           "name (built from raw shas — e.g. a prep commit inside a "
-           "version's window); no version label is invented for "
-           "them.</p>\n"
-           '<table class="comps">\n<thead><tr><th>Pair</th><th>Report</th>'
-           "<th>Verdict</th></tr></thead>\n<tbody>\n"
-           + "\n".join(raw_rows)
-           + "\n</tbody>\n</table>\n" if raw_rows else "")
-        + _axis_case_section(case_hist if case_hist is not None
-                             else case_history_view(releases))
-        + '<footer>Generated by <span class="mono">catalog/build_catalog.py'
-        "</span> from the pinned resolver axis in "
-        "<span class=\"mono\">build_release_report.py</span> + the committed "
-        "page-data joins (catalog/FORMATS.md) — no git reads at "
-        "build time, nothing re-derived.</footer>"
-    )
-    return page("SOLPS-ITER release version axis", head, body,
-                root="../", active="axis",
-                crumbs=(("Release reports", "index.html#releases"),
-                        ("Release version axis", None)))
-
-
-def _axis_case_section(case_hist: dict[str, dict]) -> str:
-    """the axis page's Case histories section — one row per
-    tarball across the committed joins, linking the screen with its
-    stability verdict (the timeline-only line).  Empty input renders
-    nothing (a site with no joins carries no case layer at all)."""
-    if not case_hist:
-        return ""
-    rows = "\n".join(
-        "<tr>"
-        f'<td><a class="mono" href="cases/{url(name.removesuffix(".tar.gz"))}/index.html">'
-        f"{html.escape(name.removesuffix('.tar.gz'))}</a></td>"
-        f"<td>{html.escape(stability_verdict(h))}</td>"
-        f'<td class="num">{len(h["transitions"])}</td>'
-        "</tr>"
-        for name, h in case_hist.items())
-    return (
-        f"<h2>Case histories ({len(case_hist)})</h2>\n"
-        '<p class="sub">One screen per published tarball — its md5 '
-        "timeline across every built pair, the analyzed deltas joined "
-        "where they exist, one stability verdict (derived from the "
-        "timeline only).  Run pages cross-link their family's screen.</p>"
-        '\n<table class="comps">\n<thead><tr><th>Tarball</th>'
-        "<th>Stability verdict</th>"
-        '<th class="num">Observed pairs</th></tr></thead>\n<tbody>\n'
-        + rows
-        + "\n</tbody>\n</table>\n")
-
-
-# --------------------- case-centric release history ----------------
-
-def _axis_label(commit: str | None, version: str | None) -> str:
-    """One pair side's display label: the version when the pinned
-    resolver names the commit, else the 12-char prefix (the hash rule — full shas live only inside audit blocks)."""
-    if not commit:
-        return "—"
-    return version if version else f"{commit[:12]}…"
-
-
-def _pair_order(stem_rp: tuple[str, dict]) -> tuple[int, str]:
-    """Deterministic join order for timelines: by the NEW side's axis
-    position (a raw sha the table does not name sorts after every
-    version — its pair window sits inside some version), stem-broken."""
-    stem, rp = stem_rp
-    for i, (_, c) in enumerate(RELEASE_VERSIONS):
-        if c == rp.get("new"):
-            return (i, stem)
-    return (len(RELEASE_VERSIONS), stem)
-
-
-def case_history_view(
-        releases: list[tuple[str, dict]]) -> dict[str, dict]:
-    """the per-tarball release history across EVERY committed
-    page-data join — the input side of the case screens.
-
-    Returns {tarball_name: {"transitions", "points", "analyses"}} with
-    names sorted (screen + axis-row order).  Every value is a verbatim
-    field of a join (schema catalog-deltarun-page/2: the embedded
-    diff tarballs block, the analysis blocks) or a
-    lookup of the pinned resolver — nothing is re-derived from git,
-    Zenodo or the fetch cache.
-
-    transitions: one per join carrying the tarball — the pair's sides
-    (commits + resolver versions), both md5s, the status, in
-    _pair_order sequence.  points: the deduped (commit, version, md5)
-    observations in the same sequence, first occurrence winning (a
-    commit's repo-pinned md5 is unique by construction, so a commit
-    shared by two pairs never disagrees); an added/removed side has no
-    md5 and contributes no point.  analyses: the analyzed
-    blocks joined where they exist.
-    """
-    hist: dict[str, dict] = {}
-    for stem, rp in sorted(releases, key=_pair_order):
-        old_c, new_c = rp.get("old") or "", rp.get("new") or ""
-        old_v = _VERSION_BY_COMMIT.get(old_c)
-        new_v = _VERSION_BY_COMMIT.get(new_c)
-        rows = {t["name"]: t for t in rp.get("tarballs") or []}
-        cases = {c["name"]: c for c in rp.get("cases") or []}
-        for name, t in rows.items():
-            h = hist.setdefault(name,
-                                {"transitions": [], "points": [],
-                                 "analyses": []})
-            h["transitions"].append({
-                "stem": stem, "old": old_c, "new": new_c,
-                "old_version": old_v, "new_version": new_v,
-                "old_md5": t.get("old_md5"), "new_md5": t.get("new_md5"),
-                "status": t.get("status"),
-                "subjects": t.get("subjects") or []})
-            seen = {p["commit"] for p in h["points"]}
-            for commit, ver, md5 in ((old_c, old_v, t.get("old_md5")),
-                                     (new_c, new_v, t.get("new_md5"))):
-                if md5 is None or commit in seen:
-                    continue        # one-sided (added/removed) or dedupe
-                h["points"].append({"commit": commit, "version": ver,
-                                    "md5": md5})
-                seen.add(commit)
-            c = cases.get(name)
-            if c and (c.get("analysis") or {}).get("tier") == "analyzed":
-                h["analyses"].append({
-                    "stem": stem, "old": old_c, "new": new_c,
-                    "old_version": old_v, "new_version": new_v,
-                    "analysis": c["analysis"]})
-    return {name: hist[name] for name in sorted(hist)}
-
-
-def stability_verdict(h: dict) -> str:
-    """The ONE stability line, derived from the timeline ONLY (never
-    from the analysis tier, sizes or any other layer):
-
-      - no observed transition changed the bytes -> "unchanged since
-        <first observed point>" (version label when the resolver names
-        the commit, else the 12-char prefix);
-      - a majority of observed transitions changed -> "changes most
-        releases" with the honest count;
-      - anything else -> the honest count alone.
-    """
-    trs = h["transitions"]
-    n = len(trs)
-    changed = sum(1 for t in trs if (t.get("status") or "") != "identical")
-    pairs = f"observed pair" + ("s" if n != 1 else "")
-    if n and not changed:
-        p = h["points"][0]
-        return f"unchanged since {_axis_label(p['commit'], p['version'])}"
-    if n and changed * 2 > n:
-        return f"changes most releases — changed in {changed} of {n} {pairs}"
-    return f"changed in {changed} of {n} {pairs}"
-
-
-def _case_delta_block(a: dict) -> str:
-    """One joined analysis entry as compact HTML: the pair (labelled,
-    linked to its full report) + per-run tables — the same
-    _impact_rows / _conv_chips rendering the report cards use, never a
-    re-derivation."""
-    label = " → ".join((_axis_label(a["old"], a["old_version"]),
-                        _axis_label(a["new"], a["new_version"])))
-    parts = [
-        f'<p class="sub">Pair <a href="../../{url(a["stem"])}/index.html">'
-        f"{html.escape(label)}</a> — analysis tier "
-        '<span class="mono">analyzed</span> (full card on the report '
-        "page)</p>"]
-    for r in (a["analysis"].get("runs") or []):
-        one = r.get("one_sided") or {}
-        if r.get("comparison") == "two-sided":
-            head = ("max |Δ|/|A| per field (A = old side)")
-            cols = ('<th>Field</th><th class="num">max rel</th>'
-                    '<th class="num">mean rel</th>'
-                    '<th class="num">argmax</th>')
-        else:
-            head = (html.escape(str(one.get("note") or "one-sided stats"))
-                    + f" (old side: {html.escape(str(one.get('absent_side_outcome') or '?'))})"
-                    + " — min/max/mean of the present side"
-                    + (f"; {html.escape(str(one.get('absent_side_reason')))}"
-                       if one.get("absent_side_reason") else ""))
-            cols = ('<th>Field</th><th class="num">min</th>'
-                    '<th class="num">max</th><th class="num">mean</th>')
-        parts.append(
-            f'<p class="sub"><span class="mono">{html.escape(str(r.get("run") or ""))}</span>'
-            f" — convergence: {_conv_chips(r.get('convergence'))}</p>"
-            f'<p class="sub">{head}</p>'
-            '<table class="comps">\n<thead><tr>' + cols +
-            "</tr></thead>\n<tbody>\n"
-            + "\n".join(_impact_rows(r))
-            + "\n</tbody>\n</table>")
-    return "\n".join(parts)
-
-
-def build_case_screen(name: str, h: dict, family_runs: list[dict]) -> str:
-    """one tarball's release-history screen — the benchmark
-    question answered in one URL ("can I benchmark against this
-    example?"): which versions changed its bytes, whether its physics
-    was analyzed, one stability verdict.
-
-    triage idiom: Layer 0 = the stability verdict + the
-    transition ledger chips; Layer 1 = the md5 timeline table + the
-    joined analyzed deltas; Layer 2 = the collapsed audit (publish
-    narrative VERBATIM + full md5s — full hashes only here).  Rendered
-    from case_history_view output only; the reverse cross-links list
-    the catalog runs of the family (run family == tarball stem, the
-    pinned mapping) or state their absence.
-    """
-    stem = name.removesuffix(".tar.gz")
-    trs = h["transitions"]
-    verdict = stability_verdict(h)
-
-    run_links = " · ".join(
-        f'<a class="mono" '
-        f'href="../../../../../{url(r["name"])}/index.html">'
-        f"{html.escape(r['name'])}</a>" for r in family_runs)
-    runs_bit = (f"catalog runs: {run_links}" if family_runs
-                else "no cataloged run benchmarks this tarball")
-    tally = Counter(t["status"] or "?" for t in trs)
-    chips = "".join(chip(k, tally.get(k, 0))
-                    for k in ("changed", "identical", "added", "removed"))
-    head = (
-        '<p class="kicker">Catalog · case release history</p>\n'
-        f'<h1>{html.escape(name)}</h1>\n'
-        f'<p class="sub">Case-centric release history — which versions '
-        f"changed this tarball's bytes, whether its physics moved, one "
-        f'stability verdict · {runs_bit} · <a href="../../index.html">'
-        "release version axis</a></p>\n"
-        f'<p class="chips">{chips}</p>\n'
-        f'<p class="verdict">{html.escape(verdict)}</p>'
-    )
-
-    tl_rows = "\n".join(
-        "<tr>"
-        f'<td class="mono">{html.escape(_axis_label(t["old"], t["old_version"]))}'
-        f' → {html.escape(_axis_label(t["new"], t["new_version"]))}</td>'
-        f'<td><a href="../../{url(t["stem"])}/index.html">report</a></td>'
-        f'<td class="mono">{short_md5(t["old_md5"])} → {short_md5(t["new_md5"])}</td>'
-        f"<td>{badge(t['status'])}</td>"
-        "</tr>"
-        for t in trs)
-    n_points = len(h["points"])
-    timeline = (
-        "<h2>md5 timeline</h2>\n"
-        f'<p class="sub">One row per built release pair carrying this '
-        f"tarball ({len(trs)}), in axis order — the pair sides as version "
-        "labels (12-char prefixes for raw shas the resolver does not "
-        f"name), the md5 flip as short prefixes.  {n_points} distinct "
-        "observed point(s); full md5s ride the audit below.</p>"
-        + '<table class="comps">\n<thead><tr><th>Release pair</th>'
-        "<th>Report</th><th>md5 (old → new)</th><th>Status</th></tr>"
-        f"</thead>\n<tbody>\n{tl_rows}\n</tbody>\n</table>")
-
-    if h["analyses"]:
-        delta = (f"<h2>Analyzed deltas ({len(h['analyses'])})</h2>\n"
-                 '<p class="sub">Per-field impact numbers for every '
-                 "pair that analyzed this case — the same tables the "
-                 "report cards carry, joined here so the case's own "
-                 "history answers \"did its physics move?\" without "
-                 "opening pair reports.</p>\n"
-                 + "\n".join(_case_delta_block(a) for a in h["analyses"]))
-    elif any((t["status"] or "") != "identical" for t in trs):
-        delta = ("<h2>Analyzed deltas</h2>\n"
-                 '<p class="sub">None — changed by md5 in at least one '
-                 "observed pair but never selected for analysis in any "
-                 "built pair (manifest-only tier: neither side fetched). "
-                 "The driver's --analyze selection decides per pair.</p>")
-    else:
-        delta = ("<h2>Analyzed deltas</h2>\n"
-                 '<p class="sub">None — identical in every observed pair: '
-                 "the diff layers carry no case entry for an unchanged "
-                 "tarball, so there is no delta to analyze.</p>")
-
-    audit_bits = []
-    for t in trs:
-        subjects = "\n".join(
-            f'<li><span class="mono">{html.escape(s["commit"][:12])}…</span> '
-            f"{html.escape(s['subject'])}</li>"
-            for s in t["subjects"])
-        audit_bits.append(
-            f'<p class="sub">Pair <span class="mono">'
-            f'{html.escape(_axis_label(t["old"], t["old_version"]))} → '
-            f'{html.escape(_axis_label(t["new"], t["new_version"]))}</span>'
-            f' — md5 <span class="mono">{html.escape(str(t["old_md5"] or "—"))}</span>'
-            f' → <span class="mono">{html.escape(str(t["new_md5"] or "—"))}</span></p>'
-            + (f'<ul class="skips">\n{subjects}\n</ul>\n' if subjects else ""))
-    audit = (
-        '<details class="audit">\n'
-        f"<summary>Publish narrative + full md5s ({len(trs)} pair"
-        + ("s" if len(trs) != 1 else "")
-        + ")</summary>\n<div class=\"pad\">\n"
-        '<p class="sub">The commits that touched this tarball between '
-        "each pair, subjects VERBATIM from the repo's own publish "
-        "narrative (the Makefile publish rule's subjects), plus the full "
-        "md5 pins — full hashes live only in this block.</p>\n"
-        + "\n".join(audit_bits)
-        + "\n</div>\n</details>")
-
-    footer = (
-        '<footer>Generated by <span class="mono">catalog/build_catalog.py'
-        "</span> from the committed page-data joins under "
-        '<span class="mono">out/deltarun_pages/</span> (schema '
-        '<span class="mono">catalog-deltarun-page/2</span>: the embedded '
-        'diff tarballs + analysis blocks) + the pinned '
-        "resolver axis in <span class=\"mono\">build_release_report.py"
-        '</span> — the stability verdict is derived from the timeline '
-        "only, nothing re-derived.</footer>")
-    return page(f"{stem} — release history", head,
-                "\n".join([timeline, delta, audit, footer]),
-                root="../../../", active="axis",
-                crumbs=(("Release reports", "index.html#releases"),
-                        ("Release version axis", "deltarun/index.html"),
-                        (html.escape(stem), None)))
 
 
 def build_run_page(
     r: dict, m: dict,
     comparison: dict | None = None, ss_entry: dict | None = None,
-    case_href: str | None = None, fam_deck: dict | None = None,
+    fam_deck: dict | None = None,
     recorded_pairs: list[dict] | None = None,
     ss_absent: str | None = None,
 ) -> str:
     parts = []
-    # the lineage (checkpoint B): the page's place in the chain
+    # the lineage: the page's place in the chain
     # landing ← group ← family ← run; hrefs are depth-relative from
     # the run page (depth = its own name parts), the family link only
     # when its page stands (_FAM_PAGES)
     nm_parts = r["name"].split("/")
+    page_root = "../" * len(nm_parts)
     gslug = r.get("group") or nm_parts[0]
     glabel = r.get("group_label") or gslug
     fam = nm_parts[1] if len(nm_parts) > 2 else None
@@ -4385,7 +3285,7 @@ def build_run_page(
 
     # the meta line is data, not prose — mono (the instrument voice),
     # with the verdict badge inline; the LINKS live in the fact sheet.
-    # The family names its PAGE since checkpoint B (the deck's home).
+    # The family names its PAGE (the deck's home).
     fam_label = (f'<a href="{fam_href}">'
                  + html.escape(str(r.get("run_family", r["machine"])))
                  + "</a>") if fam_href else \
@@ -4404,12 +3304,21 @@ def build_run_page(
     # Members of a family with a diff deck link straight to its
     # comparison page; families without one (single member, honest
     # skip) render no link — the absence is real, not a blank to fill.
-    # The release-history row (link to the family tarball's case
-    # screen, or its honest absence) rides _RELEASE_AXIS_LIVE below.
     f44 = m.get("fort44") or {}
     f46 = m.get("fort46") or {}
+    # a fact the run's files did not give is named in plain words:
+    # "not read for this run" when fort.44 was not read, "none" when
+    # the file gave nothing for the line
+    _unread = "not read for this run" if not f44.get("version") else "none"
+    g = f44.get("grid") or {}
+    if g.get("nx") is None or g.get("ny") is None:
+        grid_line = _unread
+    else:
+        grid_line = f'{g["nx"]}×{g["ny"]} ({g["nx"] * g["ny"]} cells)'
+    species_line = (html.escape(" ".join(f44["species"]))
+                     if f44.get("species") else _unread)
     links = []
-    # the backlink chain's own rows (checkpoint B): the family page
+    # the backlink chain's own rows: the family page
     # (the base deck's home) and the group page sit beside the
     # comparison link; absent family pages degrade to the group alone
     if fam_href:
@@ -4418,59 +3327,44 @@ def build_run_page(
     links.append(f'<a href="{group_href}">group page</a>')
     if comparison is not None:
         links.append(
-            f'<a href="../../../comparisons/{url(comparison["run_family"])}/index.html">'
+            f'<a href="{page_root}comparisons/{url(comparison["run_family"])}/index.html">'
             "family A/B state comparison</a>")
-    # the recorded pairs' backlinks (checkpoint C, the two-homes
+    # the recorded pairs' backlinks (the two-homes
     # rule's "here" half): EVERY member run page of a recorded pair
-    # links its pair page — one link per pair, this run's partner
+    # links its pair page: one link per pair, this run's partner
     # named by its member name (the title carries the full
-    # group-qualified name; run pages sit at depth 3)
+    # group-qualified name; resolved from page_root)
     for rc in recorded_pairs or []:
         other = rc["b"] if rc["a"] == r["name"] else rc["a"]
         stem = rc["deck"].split("/")[-1].removesuffix("__diff")
         links.append(
-            f'<a href="../../../compare/{url(stem)}/index.html" '
+            f'<a href="{page_root}compare/{url(stem)}/index.html" '
             f'title="{html.escape(other)}">recorded A/B comparison vs '
             + html.escape(other.rsplit("/", 1)[-1]) + "</a>")
-    # the release-history row rides the axis's dormancy switch: while
-    # the axis is dormant: NEITHER the link NOR the honest
-    # absence note renders — the note would claim an unshipped axis
-    # looked at this tarball.  Restore the axis = flip the switch and
-    # re-wire main()'s case_href computation (kept in git history)
-    if _RELEASE_AXIS_LIVE:
-        if case_href:
-            links.append(f'<a href="{url(case_href)}">release history</a>')
-        else:
-            links.append("release history: no built pair covers this tarball")
     factsheet = (
         '<aside class="factsheet">\n'
         "<h2>Provenance</h2>\n"
         + kv_rows([
-            ("fort.44", f'version <span class="mono">{f44.get("version", "—")}</span>, '
-                        f'git <span class="mono">{html.escape(str(f44.get("git_hash") or "—"))}</span>'),
-            ("fort.46", f'version <span class="mono">{f46.get("version", "—")}</span>, '
-                        f'git <span class="mono">{html.escape(str(f46.get("git_hash") or "—"))}</span>, '
-                        f'{f46.get("ntri", "—")} triangles'),
-            ("grid", f'{(f44.get("grid") or {}).get("nx", "—")}×{(f44.get("grid") or {}).get("ny", "—")} '
-                     f'({(f44.get("grid") or {}).get("nx", 0) * (f44.get("grid") or {}).get("ny", 0)} cells)'),
-            ("species", html.escape(" ".join(f44.get("species") or [])) or "—"),
+            *provenance_rows(f44, f46),
+            ("grid", grid_line),
+            ("species", species_line),
             ("links", "<br>".join(links)),
         ])
         + "</aside>\n"
     )
 
-    # the vs-base delta (checkpoint B): what this run's own deck
+    # the vs-base delta: what this run's own deck
     # changes against the family base — the deck itself lives ONCE
     # on the family page now (baserun-data-once); the deck-present
     # flag distinguishes the two honest absences (no shared deck at
-    # all vs a base deck without the b2mn.dat switch layer — the
-    # shipped examples' shape)
+    # all vs a base deck without the b2mn.dat switch layer, as in the
+    # public example runs)
     parts.append(vs_base_section(ss_entry, fam_deck, fam_href,
                                  bool(m.get("input_deck"))))
 
     # the effective-deck switch state, read-only from the
     # switchsets artifact — the run's configuration beside its deck.
-    parts.append(switches_section(ss_entry, ss_absent))
+    parts.append(switches_section(ss_entry, ss_absent, root=page_root))
 
     parts.append(_convergence_block(m))
     parts.append(_wall_block(m))
@@ -4484,26 +3378,26 @@ def build_run_page(
     )
     # the dossier: document flow (vs-base delta, switches,
     # convergence, wall, files) + the sticky fact sheet beside it.
-    # The crumb trail IS the backlink chain (checkpoint B):
+    # The crumb trail IS the backlink chain:
     # Catalog > group > family > run (the family crumb only when its
     # page stands; the hrefs are root-relative, root-prefixed by
     # _crumbs_html)
-    chain = [(html.escape(glabel), f"{url(gslug)}/index.html")]
+    chain = [(glabel, f"{url(gslug)}/index.html")]
     if fam_page:
-        chain.append((html.escape(fam),
+        chain.append((fam,
                       f"{url(gslug)}/{url(fam)}/index.html"))
-    chain.append((html.escape(r["name"]), None))
+    chain.append((r["name"], None))
     return page(r["name"], head,
                 '<div class="dossier">\n<div class="flow">\n'
                 + "\n".join(parts)
                 + "\n</div>\n" + factsheet + "</div>\n",
-                root="../../../", active="runs", active_run=r["name"],
+                root=page_root, active="runs", active_run=r["name"],
                 crumbs=tuple(chain))
 
 
 def _convergence_block(m: dict) -> str:
     """The convergence section (verdict + sparkline evidence strip),
-    shared by the run page and the family page's self-run section —
+    shared by the run page and the family page's self-run section,
     manifest-driven only, never re-derived."""
     parts = []
     conv = m.get("convergence") or {}
@@ -4515,17 +3409,21 @@ def _convergence_block(m: dict) -> str:
         span = (spark or {}).get("time_span_s") or {}
         kv = [
             ("verdict", badge(conv.get("verdict"))),
-            ("records", f'{conv.get("nrecords", "—")} time steps, '
-                        f'{conv.get("ntraces", "—")} traces '
-                        f'({conv.get("n_active", "—")} active)'),
-            ("time bases excluded", html.escape(", ".join(conv.get("time_bases") or [])) or "—"),
+            ("records", (f'{conv["nrecords"]} time steps, '
+                         f'{conv["ntraces"]} traces '
+                         f'({conv["n_active"]} active)')
+                        if None not in (conv.get("nrecords"),
+                                        conv.get("ntraces"),
+                                        conv.get("n_active"))
+                        else "not recorded"),
+            ("time bases excluded", html.escape(", ".join(conv.get("time_bases") or [])) or "none"),
         ]
         # the physical time — ONE text line (span + record count
         # straight from the sparklines block; no axes anywhere, the
         # sparklines are the only geometry the section carries).
-        if span:
+        if span and conv.get("nrecords") is not None:
             kv.append(("monitored", f'{span["start"]:.1e} s -&gt; {span["end"]:.1e} s '
-                                    f'over {conv.get("nrecords", "—")} records'))
+                                    f'over {conv["nrecords"]} records'))
         act_rows = "\n".join(
             f'<tr><td class="mono">{monitor_label(n, mons.get(n) or {})}</td>'
             f'<td class="sparkcell">{sparkline_svg(n, (mons.get(n) or {}).get("values") or [])}'
@@ -4591,17 +3489,17 @@ def _wall_block(m: dict) -> str:
             ("integrated (raw)", "ion {:.3e} · atom {:.3e} · mol {:.3e} · eb {:.3e}".format(
                 integ.get("ion", 0), integ.get("atom", 0),
                 integ.get("mol", 0), integ.get("eb", 0))),
-            ("integrated (SI)", si_bits or "—"),
+            ("integrated (SI)", si_bits or "none"),
             ("units", html.escape(wall.get("units", "raw EIRENE"))),
         ]))
         seg = wall.get("loaded_rows_si") or []
         if seg:
             def sci(v):
-                return "—" if v is None else f"{v:.3e}"
+                return "none" if v is None else f"{v:.3e}"
             seg_rows = "\n".join(
                 "<tr>"
                 f'<td class="num">{e["row"]}</td>'
-                f'<td class="num">{e["isrftype"] if e["isrftype"] is not None else "—"}</td>'
+                f'<td class="num">{e["isrftype"] if e["isrftype"] is not None else "none"}</td>'
                 f'<td class="num">{sci(e["area_m2"])}</td>'
                 f'<td class="num">{sci(e["particle_flux_s1"])}</td>'
                 f'<td class="num">{sci(e["particle_flux_density_m2_s1"])}</td>'
@@ -4642,19 +3540,19 @@ def _files_block(m: dict) -> str:
 
 
 def self_run_section(sr: dict) -> str:
-    """The family page's THIRD zone (ruled 2026-11-20, D-172): a folder
-    that is BOTH a run and a family keeps ONE page — the family's own
-    address — and its dossier rides as the closing section, after the
+    """The family page's THIRD zone: a folder
+    that is BOTH a run and a family keeps ONE page (the family's own
+    address), and its dossier rides as the closing section, after the
     members table and the base deck.  The section reuses the run page's
     own block builders (vs-base, switches, convergence, wall, files) so
     the two renderings can never drift; the only differences are the
-    ones the seating forces: the family-deck link points at the deck
+    ones the placement forces: the family-deck link points at the deck
     section ON THIS PAGE (no href), and the factsheet links resolve
     from the family page's depth (two levels, not three)."""
     r, m = sr["r"], sr["m"]
     f44 = m.get("fort44") or {}
     f46 = m.get("fort46") or {}
-    links = [f'<a href="../../index.html">group page</a>']
+    links = ['<a href="../index.html">group page</a>']
     for rc in sr.get("pairs") or []:
         other = rc["b"] if rc["a"] == r["name"] else rc["a"]
         stem = rc["deck"].split("/")[-1].removesuffix("__diff")
@@ -4666,11 +3564,7 @@ def self_run_section(sr: dict) -> str:
         '<aside class="factsheet">\n'
         "<h3>Provenance</h3>\n"
         + kv_rows([
-            ("fort.44", f'version <span class="mono">{f44.get("version", "—")}</span>, '
-                        f'git <span class="mono">{html.escape(str(f44.get("git_hash") or "—"))}</span>'),
-            ("fort.46", f'version <span class="mono">{f46.get("version", "—")}</span>, '
-                        f'git <span class="mono">{html.escape(str(f46.get("git_hash") or "—"))}</span>, '
-                        f'{f46.get("ntri", "—")} triangles'),
+            *provenance_rows(f44, f46),
             ("convergence", badge((m.get("convergence") or {}).get("verdict"))),
             ("links", "<br>".join(links)),
         ])
@@ -4678,7 +3572,7 @@ def self_run_section(sr: dict) -> str:
     flow = "\n".join([
         vs_base_section(sr.get("ss"), sr.get("fam_deck"), None,
                         bool(m.get("input_deck"))),
-        switches_section(sr.get("ss"), sr.get("ss_absent")),
+        switches_section(sr.get("ss"), sr.get("ss_absent"), root="../../"),
         _convergence_block(m), _wall_block(m), _files_block(m)])
     return (
         '<h2 id="self-run">This folder is itself a run</h2>\n'
@@ -4728,6 +3622,56 @@ def stage_fonts(target: Path, with_licenses: bool = False) -> None:
             shutil.copy2(lic, d / lic.name)
 
 
+_STALE_STAGING_AGE_S = 24 * 3600
+
+
+def _pid_gone(pid: int) -> bool:
+    """True when no local process holds *pid* (POSIX only; False on
+    Windows or on EPERM, which means a live process owned by another
+    user)."""
+    if os.name == "nt" or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _sweep_stale_staging(out_dir: Path) -> None:
+    """Remove leftover ``.site-staging-<host>-<pid>`` folders whose
+    local process is dead or whose modification time is older than a
+    day. A fresh folder from another host (shared home) or a live local
+    process is left untouched; the live ``site/`` is never touched."""
+    host_here = socket.gethostname()
+    now = time.time()
+    try:
+        entries = list(out_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        name = entry.name
+        if not name.startswith(".site-staging-"):
+            continue
+        rest = name[len(".site-staging-"):]
+        host, sep, pid_s = rest.rpartition("-")
+        if not sep or not host or not pid_s.isdigit():
+            continue
+        stale = False
+        if host == host_here and _pid_gone(int(pid_s)):
+            stale = True
+        else:
+            try:
+                if now - entry.stat().st_mtime > _STALE_STAGING_AGE_S:
+                    stale = True
+            except OSError:
+                continue
+        if stale:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     global _RAIL_META, OUT, SITE
     import argparse
@@ -4736,11 +3680,11 @@ def main(argv: list[str] | None = None) -> None:
                     "+ manifests + switchsets.json).")
     ap.add_argument("--out", metavar="PATH", default=None,
                     help="the out tree to read and site under (default: "
-                         "this catalog tree's out/; the CLI seats user "
-                         "builds in the per-user share instead)")
+                         "this catalog tree's out/; the CLI writes a "
+                         "user's builds to the per-user share instead)")
     ap.add_argument("--built-at", metavar="ISO", default=None,
-                    help="the user-seat build moment, rendered as the "
-                         "landing's 'built at' line ONLY when user "
+                    help="the build moment of a user's catalog, rendered "
+                         "as the landing's 'built at' line ONLY when user "
                          "groups stand (the determinism rule: no "
                          "wall clock ever enters proven bytes; the "
                          "gate and --in-tree never pass this)")
@@ -4754,7 +3698,7 @@ def main(argv: list[str] | None = None) -> None:
     # injected BEFORE any page builds (every page's rail renders them).
     _RAIL_RUNS.clear()
     _RAIL_RUNS.extend(runs)
-    # the run tree (the ruled navigation shape): first-seen
+    # the run tree (the navigation shape): first-seen
     # grouping over the display-ordered runs — (slug, label) then
     # families, deterministic without a re-sort (the same walk the
     # landing's inventory renders)
@@ -4772,7 +3716,7 @@ def main(argv: list[str] | None = None) -> None:
         fams[-1][1].append(r)
     _RAIL_TREE.clear()
     _RAIL_TREE.extend(tree)
-    # the per-group analysis fingerprint : content-derived —
+    # the per-group analysis fingerprint : content-derived,
     # md5 over the group's sorted per-run manifest md5s (a change to
     # any analysis changes it; a pure reorder does not).  Never a
     # clock, never a path — the double-build proof pins it.
@@ -4797,25 +3741,19 @@ def main(argv: list[str] | None = None) -> None:
             f"{ss_path} missing: the site renders every run page's "
             "Switches section from it; run build_switchsets.py first")
     switchsets = json.loads(ss_path.read_text(encoding="utf-8"))
-    # the release axis is DORMANT this delivery : the committed
-    # page-data joins under out/deltarun_pages/, the builders, and the
-    # rendering functions above all stay in the tree untouched — the
-    # site simply stops reading the joins, emitting the deltarun pages
-    # and the Releases section (one restore away from folding the
-    # axis back in as a shaped feature).
     # families with a recorded deck get a comparison page, and
     # every member run page links to it (JSON-driven, never a dir
     # guess).  comp_entry_by_family keeps EVERY entry (deck-carrying
-    # and skipped alike) for the family pages — the skipped decks'
-    # honest home since the landing's deck table retired (C).
+    # and skipped alike) for the family pages, the skipped decks'
+    # honest home (the landing carries no deck table).
     comp_by_family = {c["run_family"]: c for c in index.get("comparisons") or []
                       if c.get("deck")}
     comp_entry_by_family = {c["run_family"]: c
                             for c in index.get("comparisons") or []}
     recorded = index.get("recorded_comparisons") or []
     fams = {r.get("run_family") or r["machine"] for r in runs}
-    # the rail's data-driven children (checkpoint C): the recorded
-    # pairs ONLY — the family decks retired from every top-level
+    # the rail's data-driven children: the recorded
+    # pairs ONLY; the family decks stand in no top-level
     # listing (their home is the family page; the two-homes rule on
     # the landing's Comparisons section states it); hrefs follow the
     # pinned rule
@@ -4833,7 +3771,7 @@ def main(argv: list[str] | None = None) -> None:
         f'<b>{len(runs)}</b> runs<span class="sep">·</span>'
         f'<b>{len(fams)}</b> run families')
     # the recorded pairs' join to their member pages + the code-git
-    # stamps (checkpoint C): every deck-carrying pair contributes a
+    # stamps: every deck-carrying pair contributes a
     # factsheet backlink to BOTH member run pages, and the pair page
     # names the code delta when the legs' stamps differ (the runs'
     # own index entries carry the stamps — never re-read here)
@@ -4844,205 +3782,217 @@ def main(argv: list[str] | None = None) -> None:
                 rec_pairs_by_run.setdefault(side, []).append(rc)
     code_by_run = {r["name"]: r.get("code_git") for r in runs}
 
-    if SITE.exists():
-        shutil.rmtree(SITE)
-    SITE.mkdir(parents=True)
-    # the root copy carries the OFL texts too (single licensing spot)
-    stage_fonts(SITE, with_licenses=True)
+    final_site = SITE
+    final_site.parent.mkdir(parents=True, exist_ok=True)
+    _sweep_stale_staging(final_site.parent)
+    tag = f"{socket.gethostname()}-{os.getpid()}"
+    stage_site = final_site.parent / f".site-staging-{tag}"
+    old_site = final_site.parent / f".site-old-{tag}"
+    if stage_site.exists():
+        shutil.rmtree(stage_site)
+    stage_site.mkdir(parents=True)
+    SITE = stage_site
+    moved_old = False
+    try:
+        # the root copy carries the OFL texts too (single licensing spot)
+        stage_fonts(SITE, with_licenses=True)
 
-    # the hierarchy pages (checkpoint B): one group page per
-    # cataloged group (site/<group>/), one family page per real
-    # family directory (site/<group>/<family>/).  The family set is
-    # first-seen over the display-ordered runs — deterministic
-    # without a re-sort (the same walk the tree and landing use);
-    # degenerate 2-part names (no family layer) own no family page.
-    # The set fills BEFORE any page renders (the landing's own rail
-    # reads it for the family label anchors).
-    fam_runs: dict[tuple[str, str], list[dict]] = {}
-    for r in runs:
-        parts = r["name"].split("/")
-        if len(parts) > 2:
-            fam_runs.setdefault(
-                (r.get("group") or parts[0], parts[1]), []).append(r)
-    _FAM_PAGES.clear()
-    _FAM_PAGES.update(fam_runs)
-    # the rail's A/B items (owner review of C): one per deck-carrying
-    # family, tooltip = its pair's member names; filled before any
-    # page renders like every rail global
-    _RAIL_AB.clear()
-    for run_family, c in comp_by_family.items():
-        gslug, _, fam_name = run_family.partition("/")
-        pa, pb = c["pair"]
-        _RAIL_AB[(gslug, fam_name)] = (
-            pa.removeprefix(fam_name + "/"), pb.removeprefix(fam_name + "/"))
-    fam_decks = switchsets.get("family_decks") or {}
-    grp_meta = {g["slug"]: g for g in index.get("groups") or []}
-    glabels = {gslug: glabel for gslug, glabel, _ in tree}
+        # the hierarchy pages: one group page per
+        # cataloged group (site/<group>/), one family page per real
+        # family directory (site/<group>/<family>/).  The family set is
+        # first-seen over the display-ordered runs - deterministic
+        # without a re-sort (the same walk the tree and landing use);
+        # degenerate 2-part names (no family layer) own no family page.
+        # The set fills BEFORE any page renders (the landing's own rail
+        # reads it for the family label anchors).
+        fam_runs: dict[tuple[str, str], list[dict]] = {}
+        for r in runs:
+            parts = r["name"].split("/")
+            if len(parts) > 2:
+                fam_runs.setdefault(
+                    (r.get("group") or parts[0], parts[1]), []).append(r)
+        _FAM_PAGES.clear()
+        _FAM_PAGES.update(fam_runs)
+        # the rail's A/B items: one per deck-carrying
+        # family, tooltip = its pair's member names; filled before any
+        # page renders like every rail global
+        _RAIL_AB.clear()
+        for run_family, c in comp_by_family.items():
+            gslug, _, fam_name = run_family.partition("/")
+            pa, pb = c["pair"]
+            _RAIL_AB[(gslug, fam_name)] = (
+                pa.removeprefix(fam_name + "/"), pb.removeprefix(fam_name + "/"))
+        fam_decks = switchsets.get("family_decks") or {}
+        grp_meta = {g["slug"]: g for g in index.get("groups") or []}
+        glabels = {gslug: glabel for gslug, glabel, _ in tree}
 
-    (SITE / "index.html").write_text(
-        build_index(runs, index.get("comparisons") or [],
-                    switchsets, index.get("groups") or [], recorded,
-                    fingerprints, args.built_at),
-        encoding="utf-8")
-    n_grp = 0
-    for gslug, glabel, fams in tree:
-        gdir = SITE / gslug
-        gdir.mkdir(parents=True, exist_ok=True)
-        (gdir / "index.html").write_text(
-            build_group_page(gslug, glabel, fams,
-                             grp_meta.get(gslug, {})), encoding="utf-8")
-        n_grp += 1
-    n_fampg = 0
-    # a folder that is BOTH a run and a family (own markers AND nested
-    # runs): the family page keeps the address and the folder's own
-    # dossier rides as its closing section (ruled 2026-11-20, D-172);
-    # the walk catalogs both truths, the page scheme now holds both
-    # without losing either.  Detection is by PATH SEAT, not name
-    # arithmetic: any run whose page directory is a family page
-    # directory is the dual shape, whatever depth produced it.
-    fam_page_dirs = {SITE / gslug / fam for (gslug, fam) in fam_runs}
-    self_by_dir: dict[Path, dict] = {}
-    for r in runs:
-        rd = SITE.joinpath(*r["name"].split("/"))
-        if rd in fam_page_dirs:
-            self_by_dir[rd] = r
-    for (gslug, fam), fam_rows in fam_runs.items():
-        run_family = f"{gslug}/{fam}"
-        fdir = SITE / gslug / fam
-        fdir.mkdir(parents=True, exist_ok=True)
-        m0 = json.loads((OUT / fam_rows[0]["manifest"]).read_text(
-            encoding="utf-8"))
-        deck = (json.loads((OUT / m0["input_deck"]).read_text(
-            encoding="utf-8")) if m0.get("input_deck") else None)
-        self_html = None
-        sr = self_by_dir.get(fdir)
-        if sr is not None:
-            sm = json.loads((OUT / sr["manifest"]).read_text(
+        (SITE / "index.html").write_text(
+            build_index(runs, index.get("comparisons") or [],
+                        switchsets, index.get("groups") or [], recorded,
+                        fingerprints, args.built_at),
+            encoding="utf-8")
+        n_grp = 0
+        for gslug, glabel, fams in tree:
+            gdir = SITE / gslug
+            gdir.mkdir(parents=True, exist_ok=True)
+            (gdir / "index.html").write_text(
+                build_group_page(gslug, glabel, fams,
+                                 grp_meta.get(gslug, {})), encoding="utf-8")
+            n_grp += 1
+        n_fampg = 0
+        # a folder that is BOTH a run and a family (own markers AND nested
+        # runs): the family page keeps the address and the folder's own
+        # dossier rides as its closing section;
+        # the walk catalogs both truths, the page scheme now holds both
+        # without losing either.  Detection is by the path's folder, not name
+        # arithmetic: any run whose page directory is a family page
+        # directory is the dual shape, whatever depth produced it.
+        fam_page_dirs = {SITE / gslug / fam for (gslug, fam) in fam_runs}
+        self_by_dir: dict[Path, dict] = {}
+        for r in runs:
+            rd = SITE.joinpath(*r["name"].split("/"))
+            if rd in fam_page_dirs:
+                self_by_dir[rd] = r
+        for (gslug, fam), fam_rows in fam_runs.items():
+            run_family = f"{gslug}/{fam}"
+            fdir = SITE / gslug / fam
+            fdir.mkdir(parents=True, exist_ok=True)
+            m0 = json.loads((OUT / fam_rows[0]["manifest"]).read_text(
                 encoding="utf-8"))
-            self_html = self_run_section({
-                "r": sr, "m": sm,
-                "ss": switchsets["runs"].get(sr["name"]),
-                "ss_absent": (switchsets.get("absent") or {}).get(
-                    sr["name"]),
-                "fam_deck": fam_decks.get(sr.get("run_family", "")),
-                "pairs": rec_pairs_by_run.get(sr["name"])})
-        (fdir / "index.html").write_text(
-            build_family_page(
-                gslug, glabels.get(gslug, gslug), fam,
-                fam_rows, deck, m0.get("input_deck"),
-                comp_entry_by_family.get(run_family),
-                fam_decks.get(run_family), self_run_html=self_html),
-            encoding="utf-8")
-        n_fampg += 1
-
-    n_conv = 0
-    n_wall = n_wall_note = 0
-    n_selfrun = 0
-    for r in runs:
-        m = json.loads((OUT / r["manifest"]).read_text(encoding="utf-8"))
-        # the name IS the path: group/family/run as real directories
-        # (depth 3 — every run-page-relative href accounts for it);
-        # the dual shape's page IS its family page (rendered above),
-        # so its dossier rides there and no separate page is written
-        run_dir = SITE.joinpath(*r["name"].split("/"))
-        dual = run_dir in fam_page_dirs
-        comparison = comp_by_family.get(r.get("run_family", ""))
-        ss_entry = switchsets["runs"].get(r["name"])
-        ss_absent = (switchsets.get("absent") or {}).get(r["name"])
-        if dual:
-            n_selfrun += 1
-        else:
-            # the release-history cross-link is dormant with the axis
-            # : the run-page machinery keeps its case_href branch,
-            # the build hands it None
-            run_dir.mkdir(parents=True)
-            (run_dir / "index.html").write_text(
-                build_run_page(r, m, comparison, ss_entry, None,
-                               fam_decks.get(r.get("run_family", "")),
-                               rec_pairs_by_run.get(r["name"]),
-                               ss_absent),
+            deck = (json.loads((OUT / m0["input_deck"]).read_text(
+                encoding="utf-8")) if m0.get("input_deck") else None)
+            self_html = None
+            sr = self_by_dir.get(fdir)
+            if sr is not None:
+                sm = json.loads((OUT / sr["manifest"]).read_text(
+                    encoding="utf-8"))
+                self_html = self_run_section({
+                    "r": sr, "m": sm,
+                    "ss": switchsets["runs"].get(sr["name"]),
+                    "ss_absent": (switchsets.get("absent") or {}).get(
+                        sr["name"]),
+                    "fam_deck": fam_decks.get(sr.get("run_family", "")),
+                    "pairs": rec_pairs_by_run.get(sr["name"])})
+            (fdir / "index.html").write_text(
+                build_family_page(
+                    gslug, glabels.get(gslug, gslug), fam,
+                    fam_rows, deck, m0.get("input_deck"),
+                    comp_entry_by_family.get(run_family),
+                    fam_decks.get(run_family), self_run_html=self_html),
                 encoding="utf-8")
-        # the wall gate: staging follows the manifest's record too — the
-        # figure entry (recorded iff the wall gate passed) names
-        # the hash-pinned source; nothing is staged the manifest does
-        # not record, and a recorded-but-missing source fails loudly
-        # (FileNotFoundError, the ruling).
-        wg = m.get("wall_geometry") or {}
-        if wg.get("figure"):
-            # the entry's seat names the source root: the examples'
-            # committed tree, or THIS build's out (user groups paint
-            # their figures into the seat at manifest time)
-            src_root = (HERE if wg["figure"].get("figures_seat",
-                                                 "tree") == "tree"
-                        else OUT)
-            shutil.copy2(src_root / wg["figure"]["path"],
-                         run_dir / "wall_loads.png")
-            n_wall += 1
-        elif wg:
-            n_wall_note += 1
-        # the convergence evidence ships INLINE (sparkline strip
-        # from the manifest's sparklines block) — nothing staged, nothing
-        # copied; the convergence PNGs are retired.
-        if (m.get("convergence") or {}).get("sparklines"):
-            n_conv += 1
+            n_fampg += 1
 
-    # stage each family's diff deck + comparison page.  Deck seating
-    # follows the entry: the examples' decks are committed tree
-    # content (figures/), every user-group deck a seat artifact
-    # (out/figures).
-    n_comp = 0
-    for comp in index.get("comparisons") or []:
-        if not comp.get("deck"):
-            continue
-        fam = comp["run_family"]
-        cdir = SITE / "comparisons" / fam
-        cdir.mkdir(parents=True)
-        deck_root = (HERE if comp.get("figures_seat", "tree") == "tree"
-                     else OUT) / comp["deck"]
-        for p in sorted(deck_root.iterdir()):
-            if p.is_file():
-                shutil.copy2(p, cdir / p.name)
-        (cdir / "index.html").write_text(
-            build_comparison_page(
-                comp, deck_root,
-                glabels.get(fam.partition("/")[0])),
+        n_conv = 0
+        n_wall = n_wall_note = 0
+        n_selfrun = 0
+        for r in runs:
+            m = json.loads((OUT / r["manifest"]).read_text(encoding="utf-8"))
+            # the name IS the path: group/family/run as real directories
+            # (depth 3: every run-page-relative href accounts for it);
+            # the dual shape's page IS its family page (rendered above),
+            # so its dossier rides there and no separate page is written
+            run_dir = SITE.joinpath(*r["name"].split("/"))
+            dual = run_dir in fam_page_dirs
+            comparison = comp_by_family.get(r.get("run_family", ""))
+            ss_entry = switchsets["runs"].get(r["name"])
+            ss_absent = (switchsets.get("absent") or {}).get(r["name"])
+            if dual:
+                n_selfrun += 1
+            else:
+                run_dir.mkdir(parents=True)
+                (run_dir / "index.html").write_text(
+                    build_run_page(r, m, comparison, ss_entry,
+                                   fam_decks.get(r.get("run_family", "")),
+                                   rec_pairs_by_run.get(r["name"]),
+                                   ss_absent),
+                    encoding="utf-8")
+            # the wall gate: staging follows the manifest's record too: the
+            # figure entry (recorded iff the wall gate passed) names
+            # the hash-pinned source; nothing is staged the manifest does
+            # not record, and a recorded-but-missing source fails loudly
+            # (FileNotFoundError).
+            wg = m.get("wall_geometry") or {}
+            if wg.get("figure"):
+                # every figure is a build artifact: the manifest pass
+                # painted it into THIS build's out
+                shutil.copy2(OUT / wg["figure"]["path"],
+                             run_dir / "wall_loads.png")
+                n_wall += 1
+            elif wg:
+                n_wall_note += 1
+            # the convergence evidence ships INLINE (sparkline strip
+            # from the manifest's sparklines block): nothing staged, nothing
+            # copied.
+            if (m.get("convergence") or {}).get("sparklines"):
+                n_conv += 1
+
+        # stage each family's diff deck + comparison page.  Deck placement
+        # follows the entry: every deck is a build artifact (out/figures,
+        # generated ahead of the manifest pass)
+        n_comp = 0
+        for comp in index.get("comparisons") or []:
+            if not comp.get("deck"):
+                continue
+            fam = comp["run_family"]
+            cdir = SITE / "comparisons" / fam
+            cdir.mkdir(parents=True)
+            deck_root = OUT / comp["deck"]
+            for p in sorted(deck_root.iterdir()):
+                if p.is_file():
+                    shutil.copy2(p, cdir / p.name)
+            (cdir / "index.html").write_text(
+                build_comparison_page(
+                    comp, deck_root,
+                    glabels.get(fam.partition("/")[0])),
+                encoding="utf-8")
+            n_comp += 1
+
+        # the recorded compare pairs: always build artifacts (out/figures/
+        # compare/), pages under site/compare/<pair>/
+        n_recpg = 0
+        for rc in recorded:
+            if not rc.get("deck"):
+                continue
+            cdir = SITE / "compare" / rc["deck"].split("/")[-1].removesuffix("__diff")
+            # exist_ok: the recorded list is deduped at the merge, but the
+            # site stage never dies on a directory it already made
+            cdir.mkdir(parents=True, exist_ok=True)
+            deck_root = OUT / rc["deck"]
+            for p in sorted(deck_root.iterdir()):
+                if p.is_file():
+                    shutil.copy2(p, cdir / p.name)
+            (cdir / "index.html").write_text(
+                build_recorded_compare_page(
+                    rc, deck_root,
+                    (code_by_run.get(rc["a"]), code_by_run.get(rc["b"]))),
+                encoding="utf-8")
+            n_recpg += 1
+
+        # the switch -> runs direction: one page from the artifact's
+        # inverted_index (row set + order = its own keys).  The artifact md5
+        # is computed HERE (the artifact cannot carry its own hash); it pins
+        # the input the page rendered from, like every manifest md5 pin.
+        (SITE / "switches").mkdir()
+        (SITE / "switches" / "index.html").write_text(
+            build_switches_page(
+                switchsets, hashlib.md5(ss_path.read_bytes()).hexdigest()),
             encoding="utf-8")
-        n_comp += 1
 
-    # the recorded compare pairs — always seat artifacts (out/figures/
-    # compare/), pages under site/compare/<pair>/
-    n_recpg = 0
-    for rc in recorded:
-        if not rc.get("deck"):
-            continue
-        cdir = SITE / "compare" / rc["deck"].split("/")[-1].removesuffix("__diff")
-        # exist_ok: the recorded list is deduped at the merge, but the
-        # site stage never dies on a directory it already made
-        cdir.mkdir(parents=True, exist_ok=True)
-        deck_root = OUT / rc["deck"]
-        for p in sorted(deck_root.iterdir()):
-            if p.is_file():
-                shutil.copy2(p, cdir / p.name)
-        (cdir / "index.html").write_text(
-            build_recorded_compare_page(
-                rc, deck_root,
-                (code_by_run.get(rc["a"]), code_by_run.get(rc["b"]))),
-            encoding="utf-8")
-        n_recpg += 1
-
-    # one report page per release pair, the version-axis index and
-    # the case screens are DORMANT with the axis : their
-    # builders and staging helpers above stay in the tree untouched;
-    # the site stops emitting everything under site/deltarun/
-
-    # the switch -> runs direction — one page from the artifact's
-    # inverted_index (row set + order = its own keys).  The artifact md5
-    # is computed HERE (the artifact cannot carry its own hash); it pins
-    # the input the page rendered from, like every manifest md5 pin.
-    (SITE / "switches").mkdir()
-    (SITE / "switches" / "index.html").write_text(
-        build_switches_page(
-            switchsets, hashlib.md5(ss_path.read_bytes()).hexdigest()), encoding="utf-8")
+        if old_site.exists():
+            shutil.rmtree(old_site)
+        if final_site.exists():
+            os.replace(final_site, old_site)
+            moved_old = True
+        os.replace(stage_site, final_site)
+        if moved_old and old_site.exists():
+            shutil.rmtree(old_site, ignore_errors=True)
+    except BaseException:
+        if moved_old and old_site.exists() and not final_site.exists():
+            os.replace(old_site, final_site)
+        shutil.rmtree(stage_site, ignore_errors=True)
+        raise
+    finally:
+        SITE = final_site
 
     n = len(runs)
     print(f"catalog site {SITE}: index + {n_grp} group pages "

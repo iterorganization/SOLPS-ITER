@@ -1,15 +1,15 @@
-"""Library API over the chunk store): data in, dataclasses out.
+"""Library API over the chunk store: data in, dataclasses out.
 
 This is the one search implementation every programmatic face reuses:
-the CLI prints it, the MCP tools) and the FastAPI service
-) return it. It wraps :mod:`askthedocs.search` — the SQL layer —
-with connection management and typed results.  Nothing here prints,
-and the database is only ever opened read-only.
+the CLI prints it, and the MCP tools and FastAPI service return it. It
+wraps :mod:`askthedocs.search` (the SQL layer) with connection
+management and typed results. Nothing here prints, and the database is
+only ever opened read-only.
 
 Errors (same contracts the CLI maps to exit codes):
-- ``FileNotFoundError`` — the chunk store does not exist yet.
-- ``ValueError`` — empty query, or ``limit < 1``.
-- ``sqlite3.OperationalError`` — the query is invalid even in the
+- ``FileNotFoundError``: the chunk store does not exist yet.
+- ``ValueError``: empty query, or ``limit < 1``.
+- ``sqlite3.OperationalError``: the query is invalid even in the
   quoted-fallback form (see ``askthedocs.search.match_expr``).
 """
 
@@ -28,8 +28,10 @@ DEFAULT_LIMIT = 20
 
 @dataclass(frozen=True)
 class MatchedTerm:
-    """One query term present in the chunk, with its occurrence count. Term presence + frequency — NOT a per-term score
-    decomposition; the honesty rule lives in §Service tier.
+    """One query term present in the chunk, with its occurrence count.
+
+    Records term presence and frequency, never a per-term score
+    decomposition.
     """
 
     term: str
@@ -42,12 +44,12 @@ class SearchHit:
 
     ``matched_terms`` lists the query terms found in the
     chunk with occurrence counts; ``score`` is the FTS5 ``bm25()`` value
-    as returned — the same number as ``rank`` (the v1 field name, kept
-    for the frozen contract), never re-derived or decomposed.
-    ``phrase_hit`` (is the visible marker of the implicit phrase
-    tier: True exactly when the query was plain multi-term AND this
-    chunk contains its tokens as one adjacent phrase — the hits that
-    rank ahead of all others.  Single-term and explicit-syntax queries
+    as returned, the same number as ``rank``, never re-derived or
+    decomposed.
+    ``phrase_hit`` is the visible marker of the implicit phrase tier:
+    True exactly when the query was plain multi-term AND this chunk
+    contains its tokens as one adjacent phrase (the hits that rank
+    ahead of all others). Single-term and explicit-syntax queries
     carry False on every hit (no tier applied).
     """
 
@@ -75,7 +77,7 @@ class SearchHit:
 
 @dataclass(frozen=True)
 class Facet:
-    """One cluster chip: label + live match count)."""
+    """One cluster chip: label + live match count."""
 
     cluster: str
     count: int
@@ -97,10 +99,10 @@ class Chunk:
 class SearchResult:
     """Answer to one query: the total match count + the best hits.
 
-    ``facets``) carries the per-cluster counts over EVERY
-    match of the query — the drill-in chips.  It is computed without
-    the cluster restriction, so it stays identical whether or not
-    ``cluster=`` narrowed the hits.
+    ``facets`` carries the per-cluster counts over EVERY match of the
+    query (the drill-in chips). It is computed without the cluster
+    restriction, so it stays identical whether or not ``cluster=``
+    narrowed the hits.
     """
 
     query: str
@@ -208,20 +210,19 @@ def absent_optional_legs(conn: sqlite3.Connection) -> list[str]:
 def search(query: str, *, db_path: Path | None = None,
            limit: int = DEFAULT_LIMIT,
            cluster: str | None = None) -> SearchResult:
-    """Ranked hits for *query* as data — the library face of .
+    """Ranked hits for *query* as data.
 
     Opens the chunk store read-only, runs the same ranking the CLI
     uses (bm25 + rowid tie-break, with the phrase tier first for
     plain multi-term queries), and returns typed results.  ``total``
     counts every matching chunk; ``hits`` holds at most ``limit`` of
-    them, best first. ``cluster``) restricts the result to one
-    cluster (`fortran_source`, `source_switch`, any documentation
-    cluster) — by default manual and code chunks rank together, each
-    hit carrying its ``cluster`` label so an answer can cite both.
-    ``result.facets``) is always the FULL per-cluster
-    breakdown of the query: the count for cluster C equals the
-    ``total`` of ``search(q, cluster=C)`` — the invariant the chips
-    rely on.
+    them, best first. ``cluster`` restricts the result to one cluster
+    (`fortran_source`, `source_switch`, or any documentation cluster):
+    by default manual and code chunks rank together, each hit carrying
+    its ``cluster`` label so an answer can cite both.
+    ``result.facets`` is always the FULL per-cluster breakdown of the
+    query: the count for cluster C equals the ``total`` of
+    ``search(q, cluster=C)``, the invariant the chips rely on.
     """
     conn = _connect(db_path)
     try:
@@ -284,10 +285,10 @@ def typeahead(query: str, *, db_path: Path | None = None,
         total, tier1, comp_total, tier2 = search_mod.typeahead_search(
             conn, query, limit, cluster=cluster)
         facet_rows = search_mod.facets(conn, query)
-        # + on the typing path too (uniformity: the
-        # typing answer and the committed answer carry the SAME card —
-        # amendment 2026-10-21): the committed semantics may sit
-        # on the zero-hit boundary while the completion tier previews
+        # facets on the typing path too (uniformity: the typing answer
+        # and the committed answer carry the SAME card): the committed
+        # semantics may sit on the zero-hit boundary while the
+        # completion tier previews
         words, did_you_mean, separate = ([], None, [])
         absent: list[str] = []
         if total == 0:

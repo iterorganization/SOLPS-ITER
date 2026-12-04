@@ -1,8 +1,8 @@
-"""The MCP face of askthedocs — corpus search with citations.
+"""The MCP face of askthedocs: corpus search with citations.
 
 Two tools over the one chunk store, the same engine the CLI prints
 from and the service serves: ``search_docs`` and ``get_chunk``. An
-MCP answer and a CLI answer can never disagree — both render the
+MCP answer and a CLI answer can never disagree: both render the
 same library results. The store covers the manuals (TeX), text-rich
 PDFs, the GUI reST docs, the doc/LOG changelog, the DivGeo HTML
 manual, the b2mn.dat switch inventory, and the B2.5 + EIRENE Fortran
@@ -16,12 +16,31 @@ Run with ``askthedocs-mcp`` (or ``python -m askthedocs.mcp``).
 
 from __future__ import annotations
 
-from askthedocs._sqlite import sqlite3
+import importlib.util
+import sys
 from pathlib import Path
+
+from askthedocs._sqlite import sqlite3
+
+# the extras split: with the [mcp] extra absent, refuse with the
+# named remedy instead of a traceback
+try:
+    _mcp_stack = importlib.util.find_spec("mcp") is not None
+except (ImportError, ValueError):
+    _mcp_stack = False
+if not _mcp_stack:
+    from askthedocs import floor
+    pip = floor.pip_of_this_install()
+    sys.stderr.write(
+        "askthedocs-mcp: the MCP stack is the optional [mcp] extra. "
+        f"Install with {pip} install "
+        f"'tools/askthedocs[mcp]' from the clone root, or {pip} install "
+        "'./askthedocs[mcp]' from tools/\n")
+    raise SystemExit(2)
 
 from mcp.server.mcpserver import MCPServer
 
-from askthedocs import __version__, api, locate
+from askthedocs import __version__, api, floor, locate
 
 #: Session-start usage card — the initialize handshake carries it and
 #: MCP clients inject it into the consuming model's context; the same
@@ -99,7 +118,8 @@ def search_docs(query: str, limit: int = 10, cluster: str = "",
         result = api.search(query, db_path=Path(db) if db else None,
                             limit=min(limit, _MCP_LIMIT_CAP),
                             cluster=cluster or None)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, locate.StoreValidationError,
+            floor.UnreadablePathError) as exc:
         return f"ERROR: {exc}"
     except (ValueError, sqlite3.OperationalError) as exc:
         return f"ERROR: query failed: {exc}"
@@ -169,7 +189,8 @@ def get_chunk(chunk_id: str, db: str = "") -> str:
     client's copy buttons); one call, no re-search."""
     try:
         chunk = api.get(chunk_id, db_path=Path(db) if db else None)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, locate.StoreValidationError,
+            floor.UnreadablePathError) as exc:
         return f"ERROR: {exc}"
     if chunk is None:
         return f"ERROR: no chunk with id {chunk_id}"

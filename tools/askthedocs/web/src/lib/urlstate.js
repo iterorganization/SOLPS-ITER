@@ -5,8 +5,8 @@
 // node can exercise it, while the page owns only the wiring — reading
 // the address bar, writing history entries, listening for navigation.
 // No DOM globals are touched in this module, so
-// `node --input-type=module` imports it directly in
-// tests/test_urlstate_us005.py.
+// `node --input-type=module` imports it directly, with no
+// DOM shim.
 //
 // THE VIEW is exactly three parameters, nothing else:
 //
@@ -22,9 +22,6 @@
 //     dropped on the next write: the URL is STATE, not a bag (a
 //     pasted ?utm=… survives until the app's next history write, then
 //     it is gone — deliberately, so what you copy is what restores)
-//
-// api-mode only: the static face is frozen at v1-static and never
-// reads or writes these parameters (the page gates every call).
 
 export function readView(search) {
 	const p = new URLSearchParams(typeof search === 'string' ? search : '');

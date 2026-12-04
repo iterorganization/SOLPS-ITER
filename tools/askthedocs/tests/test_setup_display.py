@@ -29,13 +29,13 @@ def test_piped_prints_settled_lines_only():
     bar.end_stage()
     bar.leg_done()
     bar.begin_stage("switch index", verb="build", unit="entries")
-    bar.set_total(892)
-    bar.tick(892)
+    bar.set_total(120)
+    bar.tick(120)
     bar.finish()
     text = out.getvalue()
     assert text == (
         "indexed SOLPS-ITER: 20 files in 0s\n"
-        "built switch index: 892 entries in 0s\n"
+        "built switch index: 120 entries in 0s\n"
     )
     # nothing that repositions a cursor ever reaches a pipe
     assert "\x1b" not in text and "\r" not in text
@@ -47,7 +47,7 @@ def test_interactive_draws_the_moving_pair():
     bar.begin_stage("SOLPS-ITER", verb="scan", unit="files", total=10,
                     counts_files=True)
     bar.tick(7)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     text = out.getvalue()
     assert "total: 7/10 files indexed, elapsed" in text
     assert "  indexing SOLPS-ITER  7/10 files" in text
@@ -57,7 +57,7 @@ def test_interactive_draws_the_moving_pair():
 
 
 def test_global_line_bare_with_separator_and_settled_under_pair():
-    # the global line states only the totals (owner verdict: the
+    # the global line states only the totals (the
     # per-leg counter is noise); a dashed rule separates the pending
     # list from what is happening now; a settled stage settles
     # DIRECTLY UNDER the moving pair
@@ -73,7 +73,7 @@ def test_global_line_bare_with_separator_and_settled_under_pair():
     bar.begin_stage("SOLPS-ITER", verb="scan", unit="files", total=190,
                     counts_files=True)
     bar.tick(49)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     import re as _re2
     frames = [f for f in _re2.split(r"\x1b\[\d+A", out.getvalue())
               if f.strip()]
@@ -124,7 +124,7 @@ def test_global_files_span_scan_and_fortran_stages():
     bar.begin_stage("switch index", verb="build", unit="entries",
                     total=4)
     bar.tick(4)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     assert "total: 2/6 files indexed, elapsed" in out.getvalue()
     bar.finish()
 
@@ -160,7 +160,7 @@ def test_narrow_terminal_the_track_shrinks_but_never_wraps():
     bar.begin_stage("SOLPS-Tutorials", verb="scan", unit="files",
                     total=32, counts_files=True)
     bar.tick(15)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     bar.finish()
     lines = _plain(out.getvalue())
     assert all(len(line) <= 59 for line in lines), lines
@@ -177,7 +177,7 @@ def test_very_narrow_terminal_keeps_the_counts():
     bar.begin_stage("SOLPS-Tutorials", verb="scan", unit="files",
                     total=32, counts_files=True)
     bar.tick(15)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     bar.finish()
     lines = _plain(out.getvalue())
     # nothing reaches the wrap edge, whatever had to give way
@@ -187,7 +187,7 @@ def test_very_narrow_terminal_keeps_the_counts():
 
 def test_wall_clock_repaint_keeps_elapsed_moving():
     # a source can hold its stage for half a minute; the elapsed
-    # counter must still move (earned live in the owner's terminal)
+    # counter must still move (seen live in a real terminal)
     import io
     import time as _time
     out = io.StringIO()
@@ -195,7 +195,7 @@ def test_wall_clock_repaint_keeps_elapsed_moving():
     bar.start(files_total=10, legs_total=1)
     bar.begin_stage("SOLPS-ITER", verb="scan", unit="files", total=10,
                     counts_files=True)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     after_first = len(out.getvalue())
     _time.sleep(1.3)  # NO ticks arrive
     bar.finish()
@@ -227,7 +227,7 @@ def test_tall_pending_list_windows_to_the_terminal():
     bar.begin_stage("category 01 documents", verb="scan", unit="files",
                     total=5, counts_files=True)
     bar.tick(3)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     frames = re.split(r"\x1b\[\d+A", out.getvalue())
     for frame in frames[1:]:
         lines = [l for l in
@@ -259,14 +259,14 @@ def test_reads_do_not_tally_as_indexed():
     bar.tick(78)
     bar.end_stage()
     bar.leg_done()
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     text = out.getvalue()
     assert "total: 0/100 files indexed, elapsed" in text
     bar.begin_stage("SOLPS-GUI documents", verb="scan", unit="files",
                     total=78, counts_files=True)
     bar.tick(78)
     bar.end_stage()
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     assert "total: 78/100 files indexed" in out.getvalue()
     bar.finish()
 
@@ -282,9 +282,9 @@ def test_resize_redraws_fresh_instead_of_trusting_stale_rows():
     bar.begin_stage("SOLPS-GUI documents", verb="read", unit="files",
                     total=78)
     bar.tick(78)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     bar._columns = 60  # the terminal was resized
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     import re as _re
     frames = [f for f in _re.split(r"\x1b\[\d+A", out.getvalue())
               if f.strip()]
@@ -311,7 +311,7 @@ def test_current_file_names_the_wait():
                     total=140)
     bar.tick(8)
     bar.current_file("doc/SOLPS_2002_Course/eirene_publ.pdf", 1_234_567)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     frame = _last_frame_like(out.getvalue())
     assert "  reading doc/SOLPS_2002_Course/eirene_publ.pdf (1.2 MB)" \
         in frame
@@ -334,7 +334,7 @@ def test_current_file_keeps_the_filename_when_narrow():
                      "BRAAMS_-_A_Multi-Fluid_Code_for_the_Simulation_of_"
                      "the_Edge_Plasma_in_Tokamaks_-_NET_Report_1987.pdf",
                      8_000_000)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     frame = _last_frame_like(out.getvalue())
     file_rows = [l for l in frame.split("\n") if "1987.pdf" in l]
     assert file_rows and file_rows[0].startswith("...")
@@ -377,7 +377,7 @@ def test_bars_render_blocks_in_unicode_mode_and_ascii_fallback():
     bar.begin_stage("GUI documents", verb="scan", unit="files",
                     total=78, counts_files=True)
     bar.tick(57)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     frame = out.getvalue().splitlines()
     stage = next(l for l in reversed(frame)
                  if "indexing GUI documents" in l and "[" in l)
@@ -390,7 +390,7 @@ def test_bars_render_blocks_in_unicode_mode_and_ascii_fallback():
     bar2.begin_stage("GUI documents", verb="scan", unit="files",
                      total=78, counts_files=True)
     bar2.tick(57)
-    bar2._repaint(force=True)
+    bar2._repaint_locked(force=True)
     stage2 = next(l for l in reversed(out2.getvalue().splitlines())
                   if "indexing GUI documents" in l and "[" in l)
     assert "#" in stage2 and "-" in stage2
@@ -407,7 +407,7 @@ def test_file_bar_glyphs_follow_the_mode_too():
     bar.current_file("index.db", 1000)
     bar.file_total(1000, "B")
     bar.file_tick(500)
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     line = next(l for l in reversed(out.getvalue().splitlines())
                 if "writing search index" in l)
     assert "▰" in line and "▱" in line
@@ -425,7 +425,7 @@ def test_busy_line_spins_and_clears():
     assert first, "the busy line renders"
     assert _SPIN_UNICODE[0] in first[-1]
     bar._spin_step()          # what every timer tick does
-    bar._repaint(force=True)
+    bar._repaint_locked(force=True)
     later = [l for l in out.getvalue().splitlines() if "verifying" in l]
     assert _SPIN_UNICODE[1] in later[-1]     # the glyph advanced
     bar.begin_stage("search index", verb="write", unit="chunks")
@@ -466,16 +466,16 @@ def test_no_ambiguous_or_wide_codepoint_ever_renders():
         bar.current_file("doc/manual.pdf", 1_200_000)
         bar.file_total(1_200_000, "B")
         bar.file_tick(500_000)
-        bar._repaint(force=True)
+        bar._repaint_locked(force=True)
         bar.end_stage()
         bar.begin_busy("verifying the index")
         for _ in range(3):
             bar._spin_step()
-            bar._repaint(force=True)
+            bar._repaint_locked(force=True)
         bar.begin_stage("search index", verb="write", unit="chunks",
                         total=100)
         bar.tick(50)
-        bar._repaint(force=True)
+        bar._repaint_locked(force=True)
         bar.finish()
         return out.getvalue()
 
@@ -507,7 +507,7 @@ def test_capture_frames_the_live_block():
     bar.begin_stage("SOLPS-ITER documents", verb="scan", unit="files",
                     total=10, counts_files=True)
     bar.tick(7)
-    bar._repaint(force=True)   # past the 10 Hz tick throttle, like the live timer
+    bar._repaint_locked(force=True)   # past the 10 Hz tick throttle, like the live timer
     frame = bar.frame()
     # the state table row went queued -> indexing, in place
     assert any(line.startswith("indexing") and

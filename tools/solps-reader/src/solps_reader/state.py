@@ -42,6 +42,7 @@ from typing import TextIO
 import numpy as np
 
 from solps_reader.gmtry import _read_record, _read_version_line
+from solps_reader.unknown_format import NEWER_READER
 
 #: The six header records in writer order: (name, cf type).  Sources:
 #: driver-level sequence b2mnds.F:266-269 (byte-identical at b2co.F:252-256,
@@ -221,7 +222,7 @@ class B2fstateHeader:
 
         The >= 03.001.000 4-face variant (read_b2fstate.m:42-46) has no
         producer in the tree (writer caps at 03.000.010) and is not
-        implemented — see the a documented ambiguity.
+        implemented (a documented ambiguity).
         """
         return (*self.grid_shape, 2)
 
@@ -276,7 +277,7 @@ def read_header(fh: TextIO) -> B2fstateHeader:
         if rname != name:
             hint = (
                 " (pre-01.001.024 species variant 'za'/'za2', b2wuzd.F:25-33 "
-                "— unsupported, exactly as in the MATLAB reader)"
+                "; unsupported, exactly as in the MATLAB reader)"
                 if rname == "za"
                 else ""
             )
@@ -408,7 +409,8 @@ class B2fstate:
             return self.fields[name]
         except KeyError:
             raise KeyError(
-                f"no b2fstate record {name!r}; available: {self.keys()}"
+                f"no b2fstate record {name!r}; available: {self.keys()}. "
+                f"{NEWER_READER}"
             ) from None
 
 
@@ -453,12 +455,12 @@ def read_fields(fh: TextIO, header: B2fstateHeader) -> dict[str, "np.ndarray | s
         name, _rtype, count, value = _read_record(fh, line, error=B2fstateFormatError)
         if name in fields:
             raise B2fstateFormatError(
-                f"duplicate b2fstate record {name!r} — every name occurs in "
+                f"duplicate b2fstate record {name!r}: every name occurs in "
                 f"exactly one header in a well-formed file"
             )
         if name in canonical_names[:pointer]:
             raise B2fstateFormatError(
-                f"b2fstate record {name!r} out of order — {name!r} belongs "
+                f"b2fstate record {name!r} out of order: {name!r} belongs "
                 f"before already-read record "
                 f"{canonical_names[pointer - 1]!r} (b2wups.F:113-180 order)"
             )
@@ -485,7 +487,8 @@ def read_fields(fh: TextIO, header: B2fstateHeader) -> dict[str, "np.ndarray | s
     if missing:
         raise B2fstateFormatError(
             f"b2fstate file ended before the required record {missing[0]!r} "
-            f"— read_b2fstate.m:59-78 reads na..fch_p unconditionally"
+            f"(read_b2fstate.m:59-78 reads na..fch_p unconditionally). "
+            f"{NEWER_READER}"
         )
     return fields
 

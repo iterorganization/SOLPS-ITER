@@ -3,7 +3,7 @@
 Everything is synthetic and standalone: a copied catalog tree (the
 package's own builders, no run data), a one-run family whose files are
 written by hand (a minimal fort.44 header, a b2time.nc through the
-vendored writer, a b2mn.dat deck), and a floor-perfect checkout from
+scipy's writer, a b2mn.dat deck), and a floor-perfect checkout from
 the shared factory. No network, no real repositories, no layout
 assumptions.
 """
@@ -32,23 +32,19 @@ import runs_source  # noqa: E402
 # ---------------------------------------------------------------- fixtures
 
 def _catalog_copy(tmp: Path) -> Path:
-    """The builders + data + fonts + figures + the committed release
-    joins, WITHOUT the generated outputs — the recipe's start shape."""
+    """The builders + data + fonts + figures, WITHOUT the generated
+    outputs: the recipe's start shape."""
     dst = tmp / "pkg" / "catalog"
     shutil.copytree(
         CATALOG, dst,
         ignore=shutil.ignore_patterns("out", "__pycache__", "*.pyc"))
-    joins = dst / "out" / "deltarun_pages"
-    joins.mkdir(parents=True)
-    for j in sorted((CATALOG / "out" / "deltarun_pages").glob("*.json")):
-        shutil.copy2(j, joins / j.name)
     return dst
 
 
 def _write_b2time(path: Path) -> None:
-    """A tiny valid b2time.nc through the vendored writer: one time
+    """A tiny valid b2time.nc through the scipy writer: one time
     base (timesa, strictly increasing) and one settled monitor."""
-    from solps_reader._vendor.pupynere import NetCDFFile
+    from scipy.io import netcdf_file as NetCDFFile
     nc = NetCDFFile(str(path), "w")
     nc.createDimension("time", None)
     t = nc.createVariable("timesa", "d", ("time",))
@@ -84,17 +80,17 @@ def _synthetic_runs(tmp: Path) -> Path:
 
 
 def _share_out(home: Path) -> Path:
-    """The user build's seat: the per-user share beside the sources
+    """The out tree of a user's build: the per-user share beside the sources
     file (the placement doctrine — never the checkout)."""
     return (home / ".local" / "share" / "solps_reader" / "catalog"
             / "out")
 
 
 def _scrub_built_at(tree: dict[str, bytes]) -> dict[str, bytes]:
-    """Normalize the user-seat build moment out of a seat snapshot.
+    """Normalize the build moment of a user's catalog out of a tree snapshot.
 
     The determinism rule: the 'built at' wall-clock line rides ONLY
-    user-seat builds that carry user groups (no proof covers user
+    a user's builds that carry user groups (no proof covers user
     bytes); the deterministic GENERATION is still pinned by blanking
     that one line before comparing two builds.
     """
@@ -196,15 +192,15 @@ def test_catalog_build_end_to_end(
     out = capfd.readouterr().out
     assert rc == 0
     assert "catalog site:" in out
-    assert "seated in the per-user share" in out
+    assert "written to the per-user share" in out
     assert "group 1: myruns [ok]" in out
     assert "Example runs" in out          # the fixed last group, named
 
-    # the user build seats in the share; the checkout's out/ is never
-    # written (only the committed release joins were copied there)
-    seat = _share_out(tmp_path / "nohome")
+    # the user build lands in the share; the checkout's out/ is never
+    # written
+    out_tree = _share_out(tmp_path / "nohome")
     assert (cat / "out" / "index.json").exists() is False
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     assert [r["name"] for r in index["runs"]] == [
         "myruns/SYNTH1_demo/run1"]
     assert index["runs"][0]["verdict"] in (
@@ -213,16 +209,16 @@ def test_catalog_build_end_to_end(
     assert [g["slug"] for g in index["groups"]] == [
         "myruns", "example-runs"]
     assert index["groups"][1]["status"] == "absent"
-    assert (seat / "manifests" / "myruns__SYNTH1_demo__run1.json"
+    assert (out_tree / "manifests" / "runs" / "myruns__SYNTH1_demo__run1.json"
             ).is_file()
-    assert (seat / "switchsets.json").is_file()
+    assert (out_tree / "switchsets.json").is_file()
 
-    site = (seat / "site" / "index.html").read_text(encoding="utf-8")
+    site = (out_tree / "site" / "index.html").read_text(encoding="utf-8")
     assert "myruns/SYNTH1_demo/run1" in site
     # the landing is the INVENTORY : a group block carries the
     # counts, verdict summary and analysis fingerprint; the family
-    # tables are GONE from the landing (they live on the group pages,
-    # checkpoint B); the sick examples group is a first-class row
+    # tables are GONE from the landing (they live on the group pages);
+    # the sick examples group is a first-class row
     assert '<h3 class="grp-h"><a href="myruns/index.html">myruns</a> ' in site
     assert '<span class="n">1</span><span class="l">family</span>' in site
     assert '<span class="n">1</span><span class="l">run</span>' in site
@@ -234,7 +230,7 @@ def test_catalog_build_end_to_end(
     assert "Example runs" in site.split("Not cataloged at last build")[1]
     assert "catalog remove Example runs" in site   # the sick row's remedy
     # the teacher exists ONLY while zero user groups stand: myruns
-    # stands, so it is gone; the user-seat build moment renders
+    # stands, so it is gone; the build moment of a user's catalog renders
     assert "it can carry yours" not in site
     assert 'class="built-at">built at ' in site
     # the verdict-dot legend names the rail palette
@@ -250,28 +246,27 @@ def test_catalog_build_end_to_end(
     assert '<details class="r-fam" data-fam="myruns/SYNTH1_demo" open>' \
         not in site
     assert '<a class="r-lab" href="myruns/index.html">myruns</a>' in site
-    # checkpoint B — the hierarchy pages: the group page (family
+    # The hierarchy pages: the group page (family
     # block + ONE aggregating filter), the family page (the base
     # deck's home; this synthetic family has no baserun dir, so the
     # honest absence + the single member = the degradation shape),
-    # the run page's vs-base delta + lineage, the deck retired from
-    # run pages
-    grp_pg = (seat / "site" / "myruns" / "index.html").read_text(
+    # the run page's vs-base delta + lineage; no deck on run pages
+    grp_pg = (out_tree / "site" / "myruns" / "index.html").read_text(
         encoding="utf-8")
     assert ('class="fam-h"><a href="SYNTH1_demo/index.html">'
             "SYNTH1_demo</a>") in grp_pg
     assert "data-filter-scope" in grp_pg
-    fam_pg = (seat / "site" / "myruns" / "SYNTH1_demo" / "index.html"
+    fam_pg = (out_tree / "site" / "myruns" / "SYNTH1_demo" / "index.html"
               ).read_text(encoding="utf-8")
     assert "Family base deck" in fam_pg
-    # the family's address is its group-qualified name (owner review
-    # of C) — the h1 and the crumb tail carry it like the run pages
+    # the family's address is its group-qualified name (the
+    # h1 and the crumb tail carry it like the run pages)
     assert "<h1>myruns/SYNTH1_demo</h1>" in fam_pg
     assert 'title="myruns/SYNTH1_demo" aria-current="page"' in fam_pg
     assert "no shared base deck" in fam_pg
     assert 'href="../../myruns/index.html"' in fam_pg
     assert 'href="../../myruns/SYNTH1_demo/run1/index.html"' in fam_pg
-    run_pg = (seat / "site" / "myruns" / "SYNTH1_demo" / "run1"
+    run_pg = (out_tree / "site" / "myruns" / "SYNTH1_demo" / "run1"
               / "index.html").read_text(encoding="utf-8")
     assert "Vs family base" in run_pg
     assert "no shared base deck" in run_pg
@@ -281,20 +276,18 @@ def test_catalog_build_end_to_end(
     assert 'title="myruns/SYNTH1_demo/run1"' in site
     # the truncation contract ships in the page's own CSS
     assert "text-overflow: ellipsis" in site
-    # the count YIELDS first (owner review 2026-11-10: a count never
+    # the count YIELDS first (a count never
     # costs the folder its name): the summary wraps so the count
     # drops under the label before the label may shrink
     assert "flex-wrap: wrap" in site
     # the name IS the path: group/family/run as real directories
-    assert (seat / "site" / "myruns" / "SYNTH1_demo" / "run1"
+    assert (out_tree / "site" / "myruns" / "SYNTH1_demo" / "run1"
             / "index.html").is_file()
-    # the stamp: built-from numbers, the committed lineage date, the
-    # package version, and the rebuild command — static HTML
+    # the stamp: built-from numbers, the package version, and the
+    # rebuild command, static HTML; it names no date
     assert "Catalog stamp:" in site
     assert "1</b> runs across <b>1</b> families" in site
-    stamp = json.loads(
-        (cat / "data" / "build-stamp.json").read_text(encoding="utf-8"))
-    assert stamp["date"] in site
+    assert " · shipped " not in site
     assert solps_reader.__version__ in site
     assert "solps-reader catalog build" in site
 
@@ -351,17 +344,17 @@ def test_run_page_vs_base_delta(
                    "--catalog", str(cat)])
     assert rc == 0
     capfd.readouterr()
-    seat = _share_out(tmp_path / "nohome")
+    out_tree = _share_out(tmp_path / "nohome")
 
     # the artifact: the family base parsed once, verbatim
-    ss = json.loads((seat / "switchsets.json").read_text(encoding="utf-8"))
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
     fd = ss["family_decks"]["myruns/FAM_D"]
     assert fd["switches"] == {
         "synth_a": "1.0", "synth_b": "2.5D-07", "synth_c": ".true."}
 
     # child1: one override, one addition, one unsetting — and the
     # numeric-equivalent spelling NEVER renders as an override
-    pg = (seat / "site" / "myruns" / "FAM_D" / "child1"
+    pg = (out_tree / "site" / "myruns" / "FAM_D" / "child1"
           / "index.html").read_text(encoding="utf-8")
     assert "1 override · 1 addition · 1 unsetting" in pg
     assert ">synth_a</td>" in pg and ">1.0</td>" in pg and ">9.0</td>" in pg
@@ -374,12 +367,12 @@ def test_run_page_vs_base_delta(
     assert "synth_b" not in delta_tbl
 
     # child2: no deck of its own — the identity case
-    pg2 = (seat / "site" / "myruns" / "FAM_D" / "child2"
+    pg2 = (out_tree / "site" / "myruns" / "FAM_D" / "child2"
            / "index.html").read_text(encoding="utf-8")
     assert "switches ARE the" in pg2 and "verbatim" in pg2
 
     # the family page anchors the base once
-    fam_pg = (seat / "site" / "myruns" / "FAM_D" / "index.html"
+    fam_pg = (out_tree / "site" / "myruns" / "FAM_D" / "index.html"
               ).read_text(encoding="utf-8")
     assert "Family base deck" in fam_pg
     assert "b2mn.dat" in fam_pg
@@ -389,7 +382,7 @@ def test_commented_out_switches_end_to_end(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """The commented-out rule through the whole build: a quoted name
     starting with '#' is never a set switch, never an unknown name,
-    never a table row — it lands in the per-run commented_out group
+    never a table row: it lands in the per-run commented_out group
     verbatim, the run page carries the grey line under the table, the
     site-wide count moves, and both tool answers name it. A value
     starting with '#' stays a visible set switch (the inert/visible
@@ -428,9 +421,9 @@ def test_commented_out_switches_end_to_end(
                    "--catalog", str(cat)])
     assert rc == 0
     capfd.readouterr()
-    seat = _share_out(tmp_path / "nohome")
+    out_tree = _share_out(tmp_path / "nohome")
 
-    ss = json.loads((seat / "switchsets.json").read_text(encoding="utf-8"))
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
     entry = ss["runs"]["myruns/FAM_E/child1"]
 
     # the artifact: excluded everywhere a set switch lives, recorded
@@ -452,7 +445,7 @@ def test_commented_out_switches_end_to_end(
 
     # the run page: no row, dropped count, the grey line verbatim,
     # and the two-column naming table under it
-    pg = (seat / "site" / "myruns" / "FAM_E" / "child1"
+    pg = (out_tree / "site" / "myruns" / "FAM_E" / "child1"
           / "index.html").read_text(encoding="utf-8")
     tbl = pg.split('<table class="switches">', 1)[1].split("</table>", 1)[0]
     assert "synth_parked" not in tbl
@@ -477,7 +470,7 @@ def test_commented_out_switches_end_to_end(
 
     # the switch index: the ledger carries the site-wide count, the
     # unknown footnote never lists the commented-out name
-    sw_pg = (seat / "site" / "switches" / "index.html"
+    sw_pg = (out_tree / "site" / "switches" / "index.html"
              ).read_text(encoding="utf-8")
     assert "commented out" in sw_pg and "1 commented out" in sw_pg
     assert "#synth_parked" not in sw_pg
@@ -485,15 +478,15 @@ def test_commented_out_switches_end_to_end(
     # the tool answers: the run face names count and switches, the
     # citation face names the runs that comment the asked name out
     from solps_reader import mcp as mcp_face
-    answer = mcp_face.run_switches("myruns/FAM_E/child1", str(seat.parent))
+    answer = mcp_face.run_switches("myruns/FAM_E/child1", str(out_tree.parent))
     assert ("commented out in this deck: 1 (kept in the deck file, "
             "not used by the run): #synth_parked = 1") in answer
-    cited = mcp_face.switch_runs("#synth_parked", str(seat.parent))
+    cited = mcp_face.switch_runs("#synth_parked", str(out_tree.parent))
     assert "no cataloged run sets this switch" in cited
     assert ("#synth_parked: commented out in 1 run(s) (kept in the deck "
             "file, not used by the run): myruns/FAM_E/child1") in cited
     # the plain name keeps its honest answer: set by no run
-    plain = mcp_face.switch_runs("synth_parked", str(seat.parent))
+    plain = mcp_face.switch_runs("synth_parked", str(out_tree.parent))
     assert "no cataloged run sets this switch" in plain
     assert "commented out" not in plain
 
@@ -522,12 +515,12 @@ def test_catalog_build_groups_in_display_order(
     assert out.index("group 1: alpha") < out.index("group 2: beta") \
         < out.index("Example runs")
 
-    seat = _share_out(tmp_path / "nohome")
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    out_tree = _share_out(tmp_path / "nohome")
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     assert [r["name"] for r in index["runs"]] == [
         "alpha/FAM_A/run1", "beta/FAM_B/run1",
         "example-runs/FAM_EX/run0"]
-    site = (seat / "site" / "index.html").read_text(encoding="utf-8")
+    site = (out_tree / "site" / "index.html").read_text(encoding="utf-8")
     # display order on the landing: group headers in list order,
     # examples always last; the examples carry the fixed caption
     # (byte-determinism: no machine paths in artifacts)
@@ -535,10 +528,10 @@ def test_catalog_build_groups_in_display_order(
         < site.index('grp-h"><a href="beta/index.html">beta</a>') \
         < site.index('grp-h"><a href="example-runs/index.html">'
                      'Example runs</a>')
-    assert "the shipped reference set" in site
+    assert "the public example runs" in site
     assert 'path": null' not in site   # no path leaks into the page
     for name in [r["name"] for r in index["runs"]]:
-        page = seat / "site"
+        page = out_tree / "site"
         for part in name.split("/"):
             page = page / part
         assert (page / "index.html").is_file(), name
@@ -549,7 +542,7 @@ def test_catalog_teacher_only_while_zero_user_groups(
     """The empty-state teacher: an examples-only build carries
     it (the certified shape doubles as the feature's discovery
     surface), a build with any remembered user source retires it —
-    and the examples-only user seat carries NO build-moment line (the
+    and an examples-only user build carries NO build-moment line (the
     wall clock rides only catalogs with user groups)."""
     repos = checkout_factory()
     examples = repos / "SOLPS-ITER" / "runs" / "examples"
@@ -566,8 +559,27 @@ def test_catalog_teacher_only_while_zero_user_groups(
     assert "it can carry yours" in site          # the teacher stands
     assert "solps-reader catalog add" in site    # naming its command
     assert 'class="built-at"' not in site        # no clock without
-    # user groups — the seat is clean even though the CLI passed one
-    assert "the shipped reference set" in site
+    # user groups: the out tree is clean even though the CLI passed one
+    assert "the public example runs" in site
+def test_catalog_build_with_no_runs_answers_in_one_message(
+        checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
+    """A checkout with no example runs and no folder added: the build
+    command answers with its first step's refusal, one message that
+    names the gallery, and exit code 2.  No step starts, so no
+    traceback and no line about a failed step."""
+    monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
+    monkeypatch.chdir(tmp_path)
+    cat = _catalog_copy(tmp_path)
+
+    rc = cli.main(["catalog", "build", "--catalog", str(cat)])
+    err = capfd.readouterr().err
+    assert rc == 2
+    assert "error: no runs tree found" in err
+    assert "solps-reader catalog gallery" in err
+    assert "Traceback" not in err
+    assert "catalog build failed at" not in err
+    assert not _share_out(tmp_path / "nohome").exists()
 
 
 def test_catalog_build_skips_a_sick_group_named(
@@ -606,7 +618,7 @@ _needs_deniable_permissions = pytest.mark.skipif(
 def test_catalog_build_skips_an_unreadable_directory(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """The shared-archive shape: a folder the user cannot read names
-    itself on stderr and costs only its own contents — the readable
+    itself on stderr and costs only its own contents; the readable
     runs still catalog and the build still exits 0."""
     monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
@@ -678,7 +690,7 @@ def test_catalog_build_skips_an_unreadable_baserun(
 def test_catalog_build_prints_one_line_per_case(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """The long-build visibility rule: the manifests stage prints ONE
-    line per case as work on it starts — group-qualified, with a
+    line per case as work on it starts, group-qualified, with a
     running counter over the known total.  A build stuck on a heavy
     case shows exactly where it stopped."""
     monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
@@ -704,8 +716,8 @@ def test_catalog_build_prints_one_line_per_case(
 def test_catalog_build_and_open_honor_the_home_redirect(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """The quota-limited-home shape: --home (and the environment
-    variable) move the WHOLE catalog — sources seat, analysis cache,
-    built site — off the per-user share, `catalog open` follows the
+    variable) move the WHOLE catalog: sources file, analysis cache,
+    built site, all off the per-user share; `catalog open` follows the
     same root, and with neither given the default share stands
     untouched."""
     import webbrowser
@@ -713,6 +725,7 @@ def test_catalog_build_and_open_honor_the_home_redirect(
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
     monkeypatch.delenv("SOLPS_READER_HOME", raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISPLAY", ":0")
     opened = []
     monkeypatch.setattr(webbrowser, "open",
                         lambda uri: opened.append(uri) or True)
@@ -725,7 +738,7 @@ def test_catalog_build_and_open_honor_the_home_redirect(
                    "--home", str(scratch)])
     out = capfd.readouterr().out
     assert rc == 0
-    assert f"seated in the catalog home at {scratch / 'out'}" in out
+    assert f"written to the catalog home at {scratch / 'out'}" in out
     assert (scratch / "out" / "index.json").is_file()
     assert (scratch / "cache").is_dir()
     assert not (_share_out(tmp_path / "nohome") / "index.json").exists()
@@ -759,23 +772,23 @@ def test_catalog_build_is_deterministic(
             "--runs", str(runs), "--catalog", str(cat)]
     assert cli.main(argv) == 0
     capsys.readouterr()
-    seat = _share_out(tmp_path / "nohome")
+    out_tree = _share_out(tmp_path / "nohome")
     first = _scrub_built_at({
-        p.relative_to(seat).as_posix(): p.read_bytes()
-        for p in sorted(seat.rglob("*")) if p.is_file()
+        p.relative_to(out_tree).as_posix(): p.read_bytes()
+        for p in sorted(out_tree.rglob("*")) if p.is_file()
     })
     assert cli.main(argv) == 0
     capsys.readouterr()
     second = _scrub_built_at({
-        p.relative_to(seat).as_posix(): p.read_bytes()
-        for p in sorted(seat.rglob("*")) if p.is_file()
+        p.relative_to(out_tree).as_posix(): p.read_bytes()
+        for p in sorted(out_tree.rglob("*")) if p.is_file()
     })
-    # byte-identical rebuild, catalog stamp included; the user seat's
-    # one ruled clock (the built-at line) is normalized out
+    # byte-identical rebuild, catalog stamp included; the user build's
+    # one clock (the built-at line) is normalized out
     assert first == second
 
 
-def test_catalog_build_in_tree_is_the_maintainer_seat(
+def test_catalog_build_in_tree_is_the_maintainer_build(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """--in-tree writes beside the builders: the maintainer's bump
     path, the rebuild the gate compares against the shipped bytes."""
@@ -789,7 +802,7 @@ def test_catalog_build_in_tree_is_the_maintainer_seat(
                    "--in-tree", "--catalog", str(cat)])
     out = capfd.readouterr().out
     assert rc == 0
-    assert "seated in the catalog tree (--in-tree" in out
+    assert "written to the catalog tree (--in-tree" in out
     assert (cat / "out" / "index.json").is_file()
     assert not _share_out(tmp_path / "nohome").exists()
 
@@ -821,6 +834,12 @@ def test_cache_reuses_and_recomputes_exactly_the_touched_run(
     root = tmp_path / "myruns"
     _write_run(root / "SYNTH1_demo", "run1")
     _write_run(root / "SYNTH1_demo", "run2")
+    # distinct content: the stat fingerprint keys on sizes, and on
+    # coarse-mtime filesystems two identical synthetic runs carry the
+    # same mtime_ns, so they would collide into one cache entry
+    deck2 = root / "SYNTH1_demo" / "run2" / "b2mn.dat"
+    deck2.write_text(deck2.read_text(encoding="latin-1").replace(
+        "synthetic deck", "synthetic deck (run2)"), encoding="latin-1")
     argv = ["catalog", "build", "--runs", str(root),
             "--catalog", str(cat)]
 
@@ -854,16 +873,16 @@ def test_cached_and_forced_builds_are_byte_identical(
     assert cli.main(["catalog", "build", "--runs", str(runs),
                      "--force", "--catalog", str(cat)]) == 0
     capsys.readouterr()
-    seat = _share_out(tmp_path / "nohome")
+    out_tree = _share_out(tmp_path / "nohome")
     forced = _scrub_built_at({
-        p.relative_to(seat).as_posix(): p.read_bytes()
-        for p in sorted(seat.rglob("*")) if p.is_file()})
+        p.relative_to(out_tree).as_posix(): p.read_bytes()
+        for p in sorted(out_tree.rglob("*")) if p.is_file()})
     assert cli.main(["catalog", "build", "--runs", str(runs),
                      "--catalog", str(cat)]) == 0   # fully cached now
     capsys.readouterr()
     cached = _scrub_built_at({
-        p.relative_to(seat).as_posix(): p.read_bytes()
-        for p in sorted(seat.rglob("*")) if p.is_file()})
+        p.relative_to(out_tree).as_posix(): p.read_bytes()
+        for p in sorted(out_tree.rglob("*")) if p.is_file()})
     assert forced == cached
 
 
@@ -878,6 +897,12 @@ def test_cache_orphans_survive_until_pruned(
     a, b = tmp_path / "alpha", tmp_path / "beta"
     _write_run(a / "FAM_A")
     _write_run(b / "FAM_B")
+    # distinct content: two identical synthetic runs share one
+    # name-independent fingerprint on coarse-mtime filesystems, and
+    # the orphan count would read one entry instead of two
+    deck_b = b / "FAM_B" / "run1" / "b2mn.dat"
+    deck_b.write_text(deck_b.read_text(encoding="latin-1").replace(
+        "synthetic deck", "synthetic deck (beta)"), encoding="latin-1")
     cache = _cache_dir(tmp_path / "nohome")
 
     assert cli.main(["catalog", "build", "--runs", str(a),
@@ -905,12 +930,16 @@ def test_catalog_open_prefers_the_built_site(
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     (tmp_path / "home").mkdir(exist_ok=True)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISPLAY", ":0")
     opened: list[str] = []
     monkeypatch.setattr(webbrowser, "open",
-                        lambda uri: opened.append(uri))
+                        lambda uri: opened.append(uri) or True)
 
     assert cli.main(["catalog", "open"]) == 2   # nothing built yet
-    assert "no catalog site found" in capfd.readouterr().err
+    err = capfd.readouterr().err
+    assert "no built catalog site" in err
+    assert "solps-reader catalog build" in err
+    assert "solps-reader catalog gallery" in err
 
     site = (_share_out(tmp_path / "home") / "site" / "index.html")
     site.parent.mkdir(parents=True)
@@ -919,6 +948,71 @@ def test_catalog_open_prefers_the_built_site(
     out = capfd.readouterr().out
     assert "opened your built catalog site" in out
     assert opened and opened[0].startswith("file://")
+
+
+def test_catalog_open_honest_on_headless_linux_and_browser_false(
+        monkeypatch, tmp_path: Path, capfd) -> None:
+    import webbrowser
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    site = _share_out(tmp_path / "home") / "site" / "index.html"
+    site.parent.mkdir(parents=True)
+    site.write_text("<html></html>", encoding="utf-8")
+
+    # Headless Linux: must not invoke webbrowser.open, must not claim opened
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("BROWSER", raising=False)
+
+    def must_not_open(uri):
+        raise AssertionError("webbrowser.open must not run on headless Linux")
+
+    monkeypatch.setattr(webbrowser, "open", must_not_open)
+    assert cli.main(["catalog", "open"]) == 0
+    out = capfd.readouterr().out
+    assert "opened your built catalog site" not in out
+    assert str(site) in out
+    assert "no graphical browser" in out
+
+    # Graphical session where webbrowser.open returns False
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(webbrowser, "open", lambda uri: False)
+    assert cli.main(["catalog", "open"]) == 0
+    out = capfd.readouterr().out
+    assert "opened your built catalog site" not in out
+    assert str(site) in out
+    assert "no graphical browser" in out
+
+
+def test_record_tree_survives_readonly_home(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    from solps_reader import catalog_sources
+    blocker = tmp_path / "blocked-catalog-root"
+    blocker.write_text("file blocking dir", encoding="utf-8")
+    monkeypatch.setenv(catalog_sources.CATALOG_HOME_ENV, str(blocker))
+    ok = catalog_sources.record_tree(tmp_path)
+    assert ok is False
+    err = capsys.readouterr().err
+    assert "could not record catalog builders" in err
+
+
+def test_runs_source_honors_solps_reader_home(tmp_path: Path) -> None:
+    import runs_source
+
+    home = tmp_path / "home"
+    share_ex = home / ".local" / "share" / "solps_reader" / "runs" / "examples"
+    share_ex.mkdir(parents=True)
+    scratch_home = tmp_path / "scratch-home"
+    scratch_ex = scratch_home / "runs" / "examples"
+    scratch_ex.mkdir(parents=True)
+
+    found, via = runs_source.resolve_examples(
+        env={"SOLPS_READER_HOME": str(scratch_home)},
+        home=home,
+        cwd=tmp_path,
+    )
+    assert found == scratch_ex
+    assert "SOLPS_READER_HOME" in via
 
 
 def test_catalog_build_refuses_a_runless_root(
@@ -933,10 +1027,9 @@ def test_catalog_build_refuses_a_runless_root(
                    "--runs", str(empty), "--catalog", str(cat)])
     err = capfd.readouterr().err
     assert rc == 2
-    assert "no runs found" in err          # the builder names the reason
-    assert "failed at pair decks" in err   # the verb names the step
-    # (the pair-deck stage resolves groups first; the manifests step
-    # would refuse identically on its own)
+    assert "no runs found" in err          # the refusal names the reason
+    assert "Traceback" not in err
+    assert "failed at pair decks" not in err   # no step started
 
 
 def test_catalog_build_is_floor_gated(
@@ -946,12 +1039,12 @@ def test_catalog_build_is_floor_gated(
         cli.main(["catalog", "build"])
 
 
-# ------------------------------------------------------- the retired bridge
+# --------------------------------- no shipped script builds the runs path from its own tree
 
 def test_no_shipped_script_points_at_the_retired_bridge() -> None:
-    """The single-machine bridge is retired: no shipped script
-    builds the examples path from its own tree position anymore —
-    the runs root comes from the ladder and nowhere else."""
+    """No shipped script builds the examples path from its own tree
+    position: the runs root comes from the ladder and nowhere
+    else."""
     offenders = []
     for p in [*CATALOG.glob("*.py"),
               *(CATALOG.parent / "src" / "solps_reader").glob("*.py")]:
@@ -961,88 +1054,65 @@ def test_no_shipped_script_points_at_the_retired_bridge() -> None:
     assert offenders == []
 
 
-# ------------------------- the user-seat wall figures (the manual pass's finding)
+# ------ the wall figures under a user's group (the manual pass's finding)
 
-def test_user_group_wall_figure_paints_into_the_seat(
+def test_user_group_wall_figure_paints_into_the_out_tree(
         tmp_path: Path, monkeypatch) -> None:
     """A gate-PASS run under a USER group never demands the
     maintainer's committed-tree step: its figure paints into THIS
-    seat's out/figures and the entry says so."""
+    build's out/figures and the entry says so."""
     import build_manifests as bm
     run = tmp_path / "myruns" / "FAM1" / "run1"
     run.mkdir(parents=True)
-    monkeypatch.setattr(bm, "OUT", tmp_path / "seat" / "out")
+    monkeypatch.setattr(bm, "OUT", tmp_path / "catalog" / "out")
 
     def fake_paint(run_dir, root, gate, out_png):
         out_png.parent.mkdir(parents=True, exist_ok=True)
-        out_png.write_bytes(b"\x89PNG stub")
+        # a real picture: a build now reads a picture's pixels
+        from PIL import Image
+        Image.new("RGBA", (2, 2), (255, 0, 0, 255)).save(out_png)
         assert gate["mesh"] == "FAM1/baserun/fort.30"
     monkeypatch.setattr(bm, "_paint_wall_figure", fake_paint)
 
     entry = bm._figure_entry(run, tmp_path / "myruns", "mygrp",
                              {"mesh": "FAM1/baserun/fort.30"})
-    assert entry["figures_seat"] == "out"
+    assert entry["figures_tree"] == "out"
     assert entry["path"] == "figures/mygrp__FAM1__run1.png"
-    assert (tmp_path / "seat" / "out" / "figures"
+    assert (tmp_path / "catalog" / "out" / "figures"
             / "mygrp__FAM1__run1.png").is_file()
 
 
-def test_examples_wall_figure_keeps_the_tree_contract(
+def test_example_slot_figure_paints_like_any_group(
         tmp_path: Path, monkeypatch) -> None:
-    """The certified rebuild's contract: the examples' figures are
-    committed tree content, so a PASS without one stays the loud
-    maintainer demand, never a seat paint (the paint flag is unset,
-    exactly as the gate's --examples-only and --in-tree leave it)."""
-    import build_manifests as bm
-    run = tmp_path / "examples" / "FAM1" / "run1"
-    run.mkdir(parents=True)
-    monkeypatch.setattr(bm, "FIGURES_DIR", tmp_path / "nofigures")
-    monkeypatch.setattr(bm, "OUT", tmp_path / "seat" / "out")
-
-    def never_paint(*a, **k):
-        raise AssertionError("the examples group must never paint")
-    monkeypatch.setattr(bm, "_paint_wall_figure", never_paint)
-
-    with pytest.raises(bm.BuildRefusal,
-                       match="run build_wall_figure.py"):
-        bm._figure_entry(run, tmp_path / "examples",
-                         runs_source.EXAMPLES_SLUG,
-                         {"mesh": "FAM1/baserun/fort.30"})
-
-
-def test_example_slot_figure_paints_in_a_user_build(
-        tmp_path: Path, monkeypatch) -> None:
-    """A user-shaped build over data seated where the examples ladder
-    looks (the share's runs/examples, or a checkout's): those runs
-    are the user's own, so their figures paint into the build's own
-    results folder exactly like a user group's — the committed-tree
-    demand cannot apply to data the package never shipped."""
+    """The examples' wall figures paint into the build's own results
+    folder exactly like every group's; the tree ships no figure
+    bytes, so no build ever demands one from the checkout."""
     import build_manifests as bm
     run = tmp_path / "mydata" / "FAM1" / "run1"
     run.mkdir(parents=True)
-    monkeypatch.setattr(bm, "OUT", tmp_path / "seat" / "out")
-    monkeypatch.setattr(bm, "PAINT_EXAMPLE_FIGURES", True)
+    monkeypatch.setattr(bm, "OUT", tmp_path / "catalog" / "out")
 
     def fake_paint(run_dir, root, gate, out_png):
         out_png.parent.mkdir(parents=True, exist_ok=True)
-        out_png.write_bytes(b"\x89PNG stub")
+        # a real picture: a build now reads a picture's pixels
+        from PIL import Image
+        Image.new("RGBA", (2, 2), (255, 0, 0, 255)).save(out_png)
     monkeypatch.setattr(bm, "_paint_wall_figure", fake_paint)
 
     entry = bm._figure_entry(run, tmp_path / "mydata",
                              runs_source.EXAMPLES_SLUG,
                              {"mesh": "FAM1/baserun/fort.30"})
-    assert entry["figures_seat"] == "out"
+    assert entry["figures_tree"] == "out"
     assert entry["path"] == (
         f"figures/{runs_source.EXAMPLES_SLUG}__FAM1__run1.png")
-    assert (tmp_path / "seat" / "out" / "figures"
+    assert (tmp_path / "catalog" / "out" / "figures"
             / f"{runs_source.EXAMPLES_SLUG}__FAM1__run1.png").is_file()
 
 
 def test_missing_b2time_warns_and_catalogs_without_convergence(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
-    """b2time.nc is optional SOLPS-ITER output (the field ruling that
-    reversed the workshop-era hard refusal): a run without it
-    catalogs — one warning line names it, the page's convergence
+    """b2time.nc is optional SOLPS-ITER output: a run without it
+    catalogs: one warning line names it, the page's convergence
     section states the absence verbatim, and every other section
     stands.  A cached absence warns identically on rebuild."""
     monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
@@ -1053,7 +1123,7 @@ def test_missing_b2time_warns_and_catalogs_without_convergence(
     (markers / "FAM1" / "run1").mkdir(parents=True)
     (markers / "FAM1" / "run1" / "b2fstate").write_text(
         "", encoding="ascii")
-    # the run carries its input deck — the b2time.nc absence is its
+    # the run carries its input deck; the b2time.nc absence is its
     # ONLY defect (a run with no b2mn.dat anywhere is a different
     # absence with its own test below)
     (markers / "FAM1" / "run1" / "b2mn.dat").write_text(
@@ -1066,11 +1136,11 @@ def test_missing_b2time_warns_and_catalogs_without_convergence(
     assert rc == 0
     assert ("warning: markers/FAM1/run1: no b2time.nc; "
             "cataloged without convergence") in captured.out
-    seat = _share_out(tmp_path / "nohome")
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    out_tree = _share_out(tmp_path / "nohome")
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     assert [r["name"] for r in index["runs"]] == ["markers/FAM1/run1"]
     assert index["runs"][0]["verdict"] is None
-    run_pg = (seat / "site" / "markers" / "FAM1" / "run1" / "index.html"
+    run_pg = (out_tree / "site" / "markers" / "FAM1" / "run1" / "index.html"
               ).read_text(encoding="utf-8")
     assert ("Not assessed: b2time.nc not present in this run directory"
             in run_pg)
@@ -1089,12 +1159,12 @@ def test_missing_b2time_warns_and_catalogs_without_convergence(
 
 def test_missing_b2mn_warns_and_catalogs_without_switch_set(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
-    """A run whose family carries no b2mn.dat anywhere (the reviewer's
-    database shape) no longer kills the build at the switch-set stage:
-    the deck joins the b2time precedent as a named per-run absence.
+    """A run whose family carries no b2mn.dat anywhere (the shape of
+    a real database) does not kill the build at the switch-set stage:
+    the deck is a named per-run absence, as b2time.nc is.
     The run catalogs in full, one warning names it, the artifact's
     absent ledger carries the reason, the page's switch section states
-    it, and the MCP tool answers the run by name — never a non-match
+    it, and the MCP tool answers the run by name, never a non-match
     and never a KeyError."""
     monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
@@ -1106,7 +1176,7 @@ def test_missing_b2mn_warns_and_catalogs_without_switch_set(
         "", encoding="ascii")
     _write_b2time(markers / "FAM1" / "run1" / "b2time.nc")
     # NO b2mn.dat anywhere: neither the run dir nor a family baserun
-    # carries one — the switch set is the run's only absence
+    # carries one: the switch set is the run's only absence
 
     rc = cli.main(["catalog", "build",
                    "--runs", str(markers), "--catalog", str(cat)])
@@ -1116,49 +1186,132 @@ def test_missing_b2mn_warns_and_catalogs_without_switch_set(
             in captured.out)
     assert "run cataloged without it" in captured.out
 
-    seat = _share_out(tmp_path / "nohome")
-    index = json.loads((seat / "index.json").read_text(encoding="utf-8"))
+    out_tree = _share_out(tmp_path / "nohome")
+    index = json.loads((out_tree / "index.json").read_text(encoding="utf-8"))
     assert [r["name"] for r in index["runs"]] == ["markers/FAM1/run1"]
 
-    ss = json.loads((seat / "switchsets.json").read_text(encoding="utf-8"))
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
     assert ss["runs"] == {}
     assert ss["counts"]["absent_runs"] == 1
     assert "no effective b2mn.dat" in ss["absent"]["markers/FAM1/run1"]
 
-    run_pg = (seat / "site" / "markers" / "FAM1" / "run1" / "index.html"
+    run_pg = (out_tree / "site" / "markers" / "FAM1" / "run1" / "index.html"
               ).read_text(encoding="utf-8")
     assert ("Not assessed: no effective b2mn.dat"
             in run_pg)
-    # the generic entry-less text is gone — the page names the reason
+    # the generic entry-less text is gone; the page names the reason
     assert "no entry for this run" not in run_pg
 
     # the MCP face answers the deck-less run by name (the guard that
     # replaced the KeyError on provenance.effective_b2mn)
     from solps_reader import mcp as mcp_face
-    # the artifact read is <root>/out/switchsets.json — the user
-    # build's seat root, not the checkout
-    answer = mcp_face.run_switches("markers/FAM1/run1", str(seat.parent))
+    # the artifact read is <root>/out/switchsets.json: the user
+    # build's out tree, not the checkout
+    answer = mcp_face.run_switches("markers/FAM1/run1", str(out_tree.parent))
     assert "carries no switch set" in answer
     assert "no effective b2mn.dat" in answer
 
 
-def test_dangling_compatibility_link_fingerprints_silently(
-        tmp_path: Path, capfd) -> None:
-    """The well-formed single-log run: b2.log resolves, b2.log.gz
-    dangles (the run carries run.log, not run.log.gz). The change
-    walk records the link itself and prints nothing — a note per run
-    for the healthy shape was field noise, and the 11-17 promise
-    says these names are silent by construction."""
-    import os
-    import build_manifests as bm
-    run = tmp_path / "FAM1" / "run1"
-    run.mkdir(parents=True)
-    (run / "run.log").write_text("log line\n", encoding="utf-8")
-    os.symlink("run.log", run / "b2.log")
-    os.symlink("run.log.gz", run / "b2.log.gz")   # target never exists
+# ------------------- the switch inventory's named-absence modes
 
-    entries = bm._stat_walk(run)
+def _scrub_floor_for_children(monkeypatch, tmp_path: Path) -> None:
+    """Floorless for builder SUBPROCESSES too: the children inherit
+    the environment (not the monkeypatched Path.home), so the fake
+    home must travel as $HOME and the repos-root variables must be
+    absent; otherwise the real machine's recorded root resolves a
+    checkout inside the child and the absence never fires."""
+    monkeypatch.delenv(floor.REPOS_ENV, raising=False)
+    monkeypatch.delenv("SOLPSTOP", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
+    monkeypatch.chdir(tmp_path)
 
-    names = {e[0] for e in entries}
-    assert {"run.log", "b2.log", "b2.log.gz"} <= names
-    assert "cannot read" not in capfd.readouterr().err
+
+def test_catalog_build_refuses_floorless_even_with_runs(
+        tmp_path: Path, monkeypatch) -> None:
+    """No checkout anywhere: the CLI's analysis gate refuses the
+    build before any builder runs (the settled contract: the floor
+    gates every analysis command, --runs or not).  The named-absence
+    degradation lives one level down, in the builder itself, pinned
+    in test_switch_inventory.py; the CLI never reaches it floorless."""
+    _scrub_floor_for_children(monkeypatch, tmp_path)
+    cat = _catalog_copy(tmp_path)
+    runs = _synthetic_runs(tmp_path)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["catalog", "build",
+                  "--runs", str(runs), "--catalog", str(cat)])
+    assert "no SOLPS-ITER checkout found" in str(excinfo.value)
+
+
+def test_catalog_build_continues_when_b2input_xml_is_missing(
+        checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
+    """A checkout whose B2.5 submodule stands initialized but carries
+    no documentation file: the named absence names the remedy of a
+    documentation that moved.  (A submodule that was never initialized
+    never reaches the builder: the floor check of the command refuses
+    it first, with the command that initializes it.)"""
+    repos = checkout_factory()
+    b2input = (repos / "SOLPS-ITER" / "modules" / "B2.5" / "src"
+               / "documentation" / "b2input.xml")
+    b2input.unlink()
+    monkeypatch.setenv(floor.REPOS_ENV, str(repos))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
+    monkeypatch.chdir(tmp_path)
+    cat = _catalog_copy(tmp_path)
+    runs = _synthetic_runs(tmp_path)
+
+    rc = cli.main(["catalog", "build",
+                   "--runs", str(runs), "--catalog", str(cat)])
+    captured = capfd.readouterr()
+    assert rc == 0
+    assert "switch classification skipped" in captured.out
+    assert "a newer version of solps-reader may know where" in captured.out
+
+    out_tree = _share_out(tmp_path / "nohome")
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
+    prov = ss["provenance"]["inventory"]
+    assert prov["origin"] == "absent"
+    assert "b2input.xml" in prov["reason"]
+    assert "a newer version of solps-reader may know where" in prov["remedy"]
+
+
+def test_switch_classification_rides_the_real_checkout(
+        checkout_factory, tmp_path: Path, monkeypatch) -> None:
+    """The end-to-end purity pin: run bytes untouched between two
+    builds (the analysis cache serves the second), and ONLY the
+    checkout's documented default moves: the classification moves
+    with it, proving it derives from the code the build runs
+    against, never from a cached verdict."""
+    runs = _synthetic_runs(tmp_path)
+    cat = _catalog_copy(tmp_path)
+
+    monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
+    monkeypatch.chdir(tmp_path)
+    rc = cli.main(["catalog", "build",
+                   "--runs", str(runs), "--catalog", str(cat)])
+    assert rc == 0
+    out_tree = _share_out(tmp_path / "nohome")
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
+    vs = ss["runs"]["myruns/SYNTH1_demo/run1"]["switches"]["b2eirene"]
+    assert vs["vs_default"] == "unknown_to_inventory"
+
+    # document the switch in the checkout: same machine, same runs,
+    # same cache: only b2input.xml moved, the classification follows
+    # (a second factory call needs its own base: one root per call)
+    repos = checkout_factory(base="repos2")
+    (repos / "SOLPS-ITER" / "modules" / "B2.5" / "src" / "documentation"
+     / "b2input.xml").write_text(
+        "<modules>\n<module name=\"b2mn.dat\">\n"
+        "<switch><name>b2eirene</name><default>.false.</default>"
+        "<type>logical</type><description>synthetic</description>"
+        "</switch>\n</module>\n</modules>\n", encoding="utf-8")
+    monkeypatch.setenv(floor.REPOS_ENV, str(repos))
+    rc = cli.main(["catalog", "build",
+                   "--runs", str(runs), "--catalog", str(cat)])
+    assert rc == 0
+    ss = json.loads((out_tree / "switchsets.json").read_text(encoding="utf-8"))
+    vs = ss["runs"]["myruns/SYNTH1_demo/run1"]["switches"]["b2eirene"]
+    assert vs["vs_default"] == "differs"
+    assert vs["default"] == ".false."

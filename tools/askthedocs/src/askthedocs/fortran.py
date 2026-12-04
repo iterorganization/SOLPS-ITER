@@ -1,13 +1,13 @@
-"""Fortran source chunks — B2.5 + EIRENE procedure units).
+"""Fortran source chunks: B2.5 and EIRENE procedure units.
 
 The code corpus (measured 2026-09-24: 1,684 walked files / 21.25 MB
-under the two src roots → 1,602 indexed / 3,914 units / 20.82 MB
+under the two src roots -> 1,602 indexed / 3,914 units / 20.82 MB
 indexed) is chunked per procedure: every SUBROUTINE/FUNCTION
 declaration starts a unit that runs to the next declaration or EOF,
 cluster ``fortran_source``, ``section`` = the unit name as written.
 The chunk text carries the unit's source verbatim, headed by the
-file:line-range citation — "answers cite the exact Fortran that
-implements them" (doctrine ../course/14 §6).
+file:line-range citation so answers cite the exact Fortran that
+implements them.
 
 Measured shapes the parser is built on (census 2026-09-24 over both
 roots, 4,015 candidate lines → 3,914 real units):
@@ -23,7 +23,7 @@ roots, 4,015 candidate lines → 3,914 real units):
   all of them — a quoted ``'SUBROUTINE FOO'`` can never match because
   the quote trails the name.
 
-Scope (2026-10-21 — supersedes the earlier two-module scope):
+Scope:
 EVERY Fortran file in the repository — the whole ``modules/`` tree
 (B2.5 and Eirene's solver sources, the grid-tool family Carre /
 DivGeo / Triang / Uinp, legacy solps4-5, the fxdr and Sonnet-light
@@ -56,7 +56,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from askthedocs import store
+from askthedocs import store, switch_inventory
 
 # cluster the chunks are stored under
 CLUSTER = "fortran_source"
@@ -98,10 +98,20 @@ UNIT_RE = re.compile(
 NOISE_FIRST = frozenset("!#&'\".")
 
 
+_INTERFACE_START_RE = re.compile(
+    r"^\s*(?:abstract\s+)?interface\b", re.IGNORECASE
+)
+_INTERFACE_END_RE = re.compile(r"^\s*end\s*interface\b", re.IGNORECASE)
+
+
+def _strip_trailing_comment(line: str) -> str:
+    """Drop a trailing ``!`` comment outside Fortran string literals."""
+    return switch_inventory._strip_fortran_comment(line, False)
+
+
 def is_comment(line: str) -> bool:
     """Full-line comment?  Fixed-form markers (C c *) count only in
-    column 1 — an indented ``CALL …`` line is CODE, not a banner; the
-    free-form ``!`` marker counts at any indentation."""
+    column 1; the free-form ``!`` marker counts at any indentation."""
     if not line:
         return False
     if line[0] in "Cc*":
@@ -109,43 +119,65 @@ def is_comment(line: str) -> bool:
     return line.lstrip().startswith("!")
 
 
-def unit_decl(line: str, stripped: str):
+def unit_decl(line: str, stripped: str, *, fixed_form: bool = False):
     """Declaration match for *line* (or None).  Fixed-form markers
-    (C c D d *) count only in column 1; the NOISE shapes count at
-    any indentation of the stripped line."""
+    (C c D d *) count only in column 1; fixed-form column-6 continuation
+    lines and trailing ``!`` comments are handled before matching."""
     if line[:1] in "CcDd*":
+        return None
+    if fixed_form and len(line) >= 6 and line[:5] == "     " and line[5] not in (" ", "0"):
         return None
     if stripped[:1] and stripped[0] in NOISE_FIRST:
         return None
-    return UNIT_RE.match(stripped)
+    code = _strip_trailing_comment(stripped).rstrip()
+    if not code:
+        return None
+    return UNIT_RE.match(code)
 
 
-def parse_units(lines: list[str]) -> list[dict[str, Any]]:
+def parse_units(
+    lines: list[str], *, fixed_form: bool = False
+) -> list[dict[str, Any]]:
     """Split one Fortran file's lines into procedure units.
 
     A unit starts at its declaration line and runs to the next
-    declaration or EOF.  A contiguous full-line comment banner
-    directly above a declaration is attached to the declaring unit
-    (and removed from the tail of the previous one — it is the
-    banner's document, not the predecessor's body).  Returns
+    declaration or EOF.  Declarations inside ``INTERFACE ... END
+    INTERFACE`` blocks are skipped so an interface block inside a
+    procedure or module does not split the enclosing unit.  A contiguous
+    full-line comment banner directly above a declaration is attached to
+    the declaring unit.  Returns
     ``[{"kind", "name", "start", "end", "lines"}, ...]`` with 1-based
-    line numbers covering declaration..last-body-line (the banner
-    lines lie above ``start`` and are carried in ``lines``).
+    line numbers covering declaration..last-body-line.
     """
     units: list[dict[str, Any]] = []
     pending: list[str] = []  # contiguous comments above the next decl
     current: dict[str, Any] | None = None
+    interface_depth = 0
     for lineno, raw in enumerate(lines, 1):
         line = raw.rstrip("\n")
         stripped = line.strip()
         comment = is_comment(line)
+        code = "" if comment else _strip_trailing_comment(stripped).strip()
+        if code:
+            if _INTERFACE_END_RE.match(code):
+                interface_depth = max(0, interface_depth - 1)
+                pending = []
+                if current is not None:
+                    current["lines"].append(line)
+                    current["end"] = lineno
+                continue
+            if _INTERFACE_START_RE.match(code):
+                interface_depth += 1
+                pending = []
+                if current is not None:
+                    current["lines"].append(line)
+                    current["end"] = lineno
+                continue
         decl = None
-        if stripped:
-            decl = unit_decl(line, stripped)
+        if stripped and interface_depth == 0:
+            decl = unit_decl(line, stripped, fixed_form=fixed_form)
         if decl is not None:
             if current is not None and pending:
-                # the banner is a suffix of the previous unit's body
-                # (it was appended there as it occurred) — move it
                 del current["lines"][-len(pending):]
                 current["end"] -= len(pending)
             current = {
@@ -171,7 +203,7 @@ def parse_units(lines: list[str]) -> list[dict[str, Any]]:
 
 def chunk_text(source: str, unit: dict[str, Any]) -> str:
     """Citable text: header citation line + the unit's source verbatim."""
-    header = (f"{unit['kind']} {unit['name']} — Fortran source unit\n"
+    header = (f"{unit['kind']} {unit['name']}: Fortran source unit\n"
               f"source: {source} lines {unit['start']}-{unit['end']}")
     return "\n".join([header, *unit["lines"]])
 
@@ -259,7 +291,9 @@ def scan(iter_repo: Path,
             oversize.append({"file": rel, "mb": round(size / 1e6, 2)})
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        units = parse_units(text.splitlines())
+        units = parse_units(
+            text.splitlines(), fixed_form=path.suffix in {".F", ".f"}
+        )
         if not units:
             no_unit.append(rel)
             continue

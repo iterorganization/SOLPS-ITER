@@ -1,28 +1,28 @@
-"""Read path over the chunk store): search + fetch.
+"""Read path over the chunk store: search + fetch.
 
 ``askthedocs build`` is the only writer; every face reads the same
-artifact.  These helpers open the database read-only (``mode=ro`` URI)
-so the CLI — and later the MCP/API/web faces+) — can never
+artifact.  These helpers open the database read-only (a ``mode=ro``
+and ``immutable=1`` URI, through the package's one read-only opener,
+``store.open_readonly``) so the CLI, MCP, API, and web faces can never
 mutate it.
 
 Ranking is FTS5 ``bm25()`` with ``rowid`` as the deterministic
 tie-breaker (insert order is fixed by the build, so equal-score hits
-print in a stable order) — PLUS the implicit phrase tier: a query
-of two or more PLAIN terms (whitespace-separated letter/digit runs, no
-FTS5 syntax) ranks hits containing the query's tokens as ONE ADJACENT
-PHRASE ahead of all others, bm25 still ordering within each tier and
+print in a stable order), plus the implicit phrase tier: a query of two
+or more PLAIN terms (whitespace-separated letter/digit runs, no FTS5
+syntax) ranks hits containing the query's tokens as ONE ADJACENT PHRASE
+ahead of all others, bm25 still ordering within each tier and
 ``score``/``rank`` still the pure bm25 value (nothing blended, nothing
 re-derived).  Single-term and explicit-syntax queries keep the pure
-bm25 order.  Each hit carries ``phrase_hit`` — the visible marker of
-the tier (honesty rule, §Service tier). Widens
-MEMBERSHIP, not ranking: every plain term matches its regular
-singular/plural counterpart as an either/or (``expanded_match_expr``),
-the matched-terms panel naming the form(s) that hit; non-plain
-queries keep exact semantics.  Snippets come from
-FTS5 ``snippet()`` with guillemet markers — verified absent from the
-corpus text (0 of 39,019 chunks contain ``«`` or ``»``, 2026-09-24),
-so a marker in output is always a match highlight, never source
-content.
+bm25 order.  Each hit carries ``phrase_hit`` as the visible marker of
+the tier.  Singular/plural matching widens MEMBERSHIP, not ranking:
+every plain term matches its regular singular/plural counterpart as an
+either/or (``expanded_match_expr``), with the matched-terms panel naming
+the form(s) that hit; non-plain queries keep exact semantics.  Snippets
+come from FTS5 ``snippet()`` with guillemet markers, verified absent
+from the corpus text (0 of 39,019 chunks contain ``«`` or ``»``,
+2026-09-24), so a marker in output is always a match highlight, never
+source content.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ _SELECT_TAIL = (" ORDER BY identity_hit DESC, bm25(chunks_fts), rowid"
 # join shape ("no such column", verified 2026-10-20).  An explicit
 # two-key sort (tier, then bm25) instead of an additive score boost:
 # no magic constant to size, mathematically absolute tiering, and the
-# per-hit score stays pure bm25 (the frozen v1 contract's wording).
+# per-hit score stays pure bm25.
 _SELECT_SQL_TIERED = (
     "SELECT chunk_id, source, cluster, section, page,"
     " snippet(chunks_fts, 0, ?, ?, ?, ?) AS snippet,"
@@ -106,9 +106,8 @@ _GET_SQL = ("SELECT chunk_id, source, cluster, section, page, text"
 
 def connect(db_path: Path) -> sqlite3.Connection:
     """Open the chunk store READ-ONLY (raises if the file is absent)."""
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+    from askthedocs import store
+    return store.open_readonly(db_path)
 
 
 def quote_query(query: str) -> str:
@@ -163,15 +162,28 @@ def _plain_tokens(query: str) -> list[str] | None:
     return tokens
 
 
+# Singular words and acronyms ending in "s" whose trailing "s" is part of
+# the stem, never a plural suffix.
+_NO_STRIP_S = frozenset({
+    "solps", "adas", "this", "thus", "plus", "bias", "axis", "basis",
+    "focus", "status", "radius", "series", "species", "physics",
+    "always", "celsius", "gauss", "torus", "chaos", "ethos", "logos",
+})
+
+
 def _partner(token: str) -> str:
-    """The regular singular/plural counterpart (— the word plus
-    ``s``, or the word minus its trailing ``s``.  ONLY the regular
-    pair: the es/ies families and every other morphology stay out
-    (the measured dirty merges — limiter/limit, average/averaged —
-    are excluded by construction; a nonexistent partner simply matches
-    nothing)."""
-    if token.endswith("s") and len(token) > 1:
+    """The regular singular/plural counterpart: the word plus ``s``, or
+    the word minus its trailing ``s`` when the word is at least four
+    letters, does not end in ``ss``, and is not a fixed singular stem
+    ending in ``s`` (``solps``, ``adas``, ``gas``, ``loss``, ``as``).
+    Short words (< 3 letters) stay unchanged."""
+    low = token.casefold()
+    if low.endswith("s"):
+        if len(token) < 4 or low.endswith("ss") or low in _NO_STRIP_S:
+            return token
         return token[:-1]
+    if len(token) < 3:
+        return token
     return token + "s"
 
 
@@ -253,7 +265,7 @@ def phrase_expr(query: str) -> str | None:
 # or underscore in ``wall_geometry`` yields the two tokens wall +
 # geometry, exactly as the index sees them).  Case is folded to match
 # unicode61's case-folding.  FTS5 operators (OR, NEAR, ``*``) are NOT
-# special-cased — the honesty rule in §Service tier.
+# special-cased.
 _TERM_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -293,13 +305,6 @@ def matched_terms(text: str,
     return counts
 
 
-# a token character as the tokenizer sees it ([^\W_]): Python's \w is
-# defined as isalnum() plus underscore, so minus the underscore the
-# test is exactly str.isalnum — no regex needed per occurrence
-def _is_token_char(ch: str) -> bool:
-    return ch.isalnum()
-
-
 def _count_token(folded: str, term: str) -> int:
     """Occurrences of *term* (already case-folded) as a whole token in
     *folded* (already case-folded) — token-equality, never substring."""
@@ -336,11 +341,10 @@ def search(conn: sqlite3.Connection, query: str, limit: int = 20,
     exactly when this chunk's section equals the query;
     ``phrase_hit`` is 1 exactly when the tier applied and this chunk
     matched the query tokens as an adjacent phrase.  ``cluster``
-) restricts both the total and the rows to one cluster —
-    manual, switch and Fortran chunks live in one ranked result by
-    default, and the caller can narrow it without a second query
-    shape.  An unknown cluster is a valid answer: 0 hits, not an
-    error.
+    restricts both the total and the rows to one cluster: manual, switch
+    and Fortran chunks live in one ranked result by default, and the
+    caller can narrow it without a second query shape.  An unknown
+    cluster is a valid answer: 0 hits, not an error.
     """
     if limit < 1:
         raise ValueError(f"limit must be >= 1, got {limit}")
@@ -580,7 +584,11 @@ def boundary_completions(conn: sqlite3.Connection, query: str,
         rest_expr = " AND ".join(
             f'("{t}" OR "{_partner(t)}")' if _partner(t) != t else f'"{t}"'
             for t in others)
-    words = completions(conn, last, cluster=cluster, rest_expr=rest_expr)
+    words = (
+        completions(conn, last, cluster=cluster, rest_expr=rest_expr)
+        if len(last) >= _TYPEAHEAD_MIN
+        else []
+    )
     rows: list[tuple[str, int, int]] = []
     for word, count in words:
         adjacent = 0
@@ -604,8 +612,8 @@ def boundary_completions(conn: sqlite3.Connection, query: str,
 
 
 def facets(conn: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
-    """Per-cluster match counts for *query*): rows of
-    ``(cluster, count)``, count-desc then cluster-asc.
+    """Per-cluster match counts for *query*: rows of ``(cluster, count)``,
+    count-desc then cluster-asc.
 
     One ``GROUP BY`` over the same validated MATCH expression
     :func:`search` ranks by, so a chip count is the ``total`` the user
@@ -623,13 +631,3 @@ def get_chunk(conn: sqlite3.Connection, chunk_id: str) -> sqlite3.Row | None:
     """One chunk by ID (chunk_id, source, cluster, section, page, text),
     or None when the ID is unknown."""
     return conn.execute(_GET_SQL, (chunk_id,)).fetchone()
-
-
-def distinct_sources(conn: sqlite3.Connection, query: str) -> int:
-    """Number of distinct sources matching *query* (golden metric)."""
-    expr = expanded_match_expr(conn, query)
-    row: Any = conn.execute(
-        "SELECT COUNT(DISTINCT source) FROM chunks_fts WHERE chunks_fts MATCH ?",
-        (expr,),
-    ).fetchone()
-    return int(row[0])

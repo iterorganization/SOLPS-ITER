@@ -79,6 +79,7 @@ import numpy as np
 
 from solps_reader.gmtry import _HEADER_RE, _read_record
 from solps_reader.state import read_b2fstate_header
+from solps_reader.unknown_format import NEWER_READER
 
 #: array header payload: idcod*8 + idtyp*8 + count int32 + id1*32
 #: (cfrure.F:67)
@@ -406,63 +407,108 @@ def _resolve_dims(
 # Encoding detection + the binary record primitives
 # ---------------------------------------------------------------------------
 
-def _read_fortran_record(fh) -> bytes | None:
+def _marker_fmt(marker_width: int) -> str:
+    return "<i" if marker_width == 4 else "<q"
+
+
+def _read_fortran_record(fh, marker_width: int = 4) -> bytes | None:
     """One sequential-unformatted record: markers verified around the
     payload; ``None`` at clean EOF.
 
-    gfortran/Intel layout — int32 little-endian count, payload, count
-    again.  A mismatched or negative marker is framing corruption or a
-    foreign endianness, never a skippable detail.
+    Supports little-endian 4-byte (``<i``) and 8-byte (``<q``) Fortran
+    record markers.  A mismatched or negative marker is framing
+    corruption or an unsupported subrecord/endianness.
     """
-    pre = fh.read(4)
+    fmt = _marker_fmt(marker_width)
+    pre = fh.read(marker_width)
     if len(pre) == 0:
         return None
-    if len(pre) < 4:
+    if len(pre) < marker_width:
         raise B2fplasmaFormatError(
             f"b2fplasma truncated: {len(pre)}-byte length marker"
         )
-    (n,) = struct.unpack("<i", pre)
+    (n,) = struct.unpack(fmt, pre)
     if n < 0:
         raise B2fplasmaFormatError(
-            f"negative record length {n} — not little-endian 4-byte "
-            f"Fortran records (big-endian and 8-byte-marker files are "
-            f"outside what any SOLPS-ITER producer writes)"
+            f"negative record length {n}: unsupported Fortran subrecord "
+            f"or non-little-endian framing"
         )
     payload = fh.read(n)
-    suf = fh.read(4)
-    if len(payload) != n or len(suf) < 4:
+    suf = fh.read(marker_width)
+    if len(payload) != n or len(suf) < marker_width:
         raise B2fplasmaFormatError(
             f"b2fplasma truncated inside a {n}-byte record"
         )
-    (n2,) = struct.unpack("<i", suf)
+    (n2,) = struct.unpack(fmt, suf)
     if n2 != n:
         raise B2fplasmaFormatError(
             f"record length markers disagree ({n} before, {n2} after) at "
-            f"byte {fh.tell() - n - 8} — corrupted or non-Fortran framing"
+            f"byte {fh.tell() - n - 2 * marker_width}: corrupted or "
+            f"non-Fortran framing"
         )
     return payload
 
 
-def _peek_is_binary(path: Path) -> bool:
-    """Binary iff the first record's markers bookend a plausible payload.
+def _probe_marker(fh, file_size: int, fmt: str, width: int) -> int | None:
+    """Return the first record length iff *width*-byte markers in *fmt*
+    bookend a valid payload within *file_size*, else ``None``."""
+    if file_size < 2 * width + 1:
+        return None
+    fh.seek(0)
+    head = fh.read(width)
+    if len(head) < width:
+        return None
+    (n,) = struct.unpack(fmt, head)
+    if not 0 < n <= file_size - 2 * width:
+        return None
+    fh.seek(width + n)
+    tail = fh.read(width)
+    if len(tail) < width:
+        return None
+    (n2,) = struct.unpack(fmt, tail)
+    return n if n2 == n else None
 
-    ASCII text accidentally unpacking to a plausible little-endian
-    length is not enough — the trailing marker must equal it (a ~2^-32
-    coincidence on text), so the two encodings cannot be confused.
+
+def _looks_like_text_start(head: bytes) -> bool:
+    """True when the opening bytes are printable ASCII text (e.g. a
+    VERSION or *cf: header of an ASCII b2fplasmf)."""
+    if not head:
+        return False
+    stripped = head.lstrip(b" \t\r\n")
+    if stripped.startswith((b"VERSION", b"*cf:")):
+        return True
+    return all(32 <= b <= 126 or b in (9, 10, 13) for b in head)
+
+
+def _detect_framing(path: Path) -> tuple[bool, int]:
+    """Detect encoding and marker width from the file's opening bytes.
+
+    Returns ``(True, 4)`` for 4-byte little-endian binary, ``(True, 8)``
+    for 8-byte little-endian binary, or ``(False, 0)`` for ASCII text.
+    Raises ``B2fplasmaFormatError`` when big-endian bookend markers are
+    matched on non-text bytes.
     """
+    file_size = path.stat().st_size
     with open(path, "rb") as fh:
-        head = fh.read(4)
-        if len(head) < 4:
-            return False
-        (n,) = struct.unpack("<i", head)
-        if not 0 < n <= path.stat().st_size - 8:
-            return False
-        fh.seek(4 + n)
-        tail = fh.read(4)
-        if len(tail) < 4:
-            return False
-        (n2,) = struct.unpack("<i", tail)
-        return n2 == n
+        head = fh.read(16)
+        if _looks_like_text_start(head):
+            return False, 0
+        if _probe_marker(fh, file_size, "<i", 4) is not None:
+            return True, 4
+        if _probe_marker(fh, file_size, "<q", 8) is not None:
+            return True, 8
+        for fmt, width, label in (
+            (">i", 4, "4-byte"),
+            (">q", 8, "8-byte"),
+        ):
+            n = _probe_marker(fh, file_size, fmt, width)
+            if n is not None:
+                raise B2fplasmaFormatError(
+                    f"{path}: big-endian {label} Fortran record markers "
+                    f"(first record length {n}); only little-endian "
+                    f"4-byte or 8-byte markers are supported"
+                )
+    return False, 0
 
 
 def _parse_version_record(payload: bytes) -> tuple[str, str | None]:
@@ -549,7 +595,8 @@ class B2fplasma:
             if r.spec.name == name:
                 return r.shape
         raise KeyError(
-            f"no b2fplasma record {name!r}; available: {self.keys()}"
+            f"no b2fplasma record {name!r}; available: {self.keys()}. "
+            f"{NEWER_READER}"
         )
 
     def __getitem__(self, name: str) -> np.ndarray:
@@ -562,7 +609,8 @@ class B2fplasma:
                 self._cache[name] = arr
                 return arr
         raise KeyError(
-            f"no b2fplasma record {name!r}; available: {self.keys()}"
+            f"no b2fplasma record {name!r}; available: {self.keys()}. "
+            f"{NEWER_READER}"
         )
 
     def _load(self, r: _Rec) -> np.ndarray:
@@ -616,29 +664,14 @@ def read_b2fplasma(
     """
     p = Path(path)
     try:
-        binary = _peek_is_binary(p)
-        if not binary:
-            # a big-endian producer would fail the little-endian marker
-            # test and land here as if it were text — name it for what
-            # it is instead of a confusing not-a-record error
-            with open(p, "rb") as fh:
-                head = fh.read(4)
-            if len(head) == 4:
-                (n,) = struct.unpack(">i", head)
-                if 0 < n <= p.stat().st_size - 8:
-                    raise B2fplasmaFormatError(
-                        f"{p}: big-endian Fortran record markers (first "
-                        f"record length {n}) — only little-endian 4-byte "
-                        f"markers, the only kind any SOLPS-ITER producer "
-                        f"writes, are supported"
-                    )
+        binary, marker_width = _detect_framing(p)
     except OSError as exc:
         raise B2fplasmaFormatError(f"cannot read {p}: {exc}") from None
 
     nx, ny, ns, dims_source, zamin = _resolve_dims(p, b2fstate, dims)
 
-    pl = _read_binary(p, nx, ny, ns, dims_source) if binary \
-        else _read_ascii(p, nx, ny, ns, dims_source)
+    pl = _read_binary(p, nx, ny, ns, dims_source, marker_width=marker_width) \
+        if binary else _read_ascii(p, nx, ny, ns, dims_source)
     pl.species_zamin = zamin
     if not pl.records:
         raise B2fplasmaFormatError(f"{p}: no records found")
@@ -662,19 +695,22 @@ def _count(spec: _Spec, nx: int, ny: int, ns: int, nstra: int) -> int:
 
 def _mismatch_hint(found: str) -> str:
     if found == "nx,ny,ns":
-        return (" (the first record names the grid dims — this looks like "
+        return (" (the first record names the grid dims; this looks like "
                 "a b2fstate, not a b2fplasma/b2fplasmf)")
     return ""
 
 
-def _read_binary(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fplasma:
+def _read_binary(p: Path, nx: int, ny: int, ns: int, dims_source: str,
+                 *, marker_width: int = 4) -> B2fplasma:
+    file_size = p.stat().st_size
+    fmt = _marker_fmt(marker_width)
     fh = open(p, "rb")
     try:
         # VERSION first (cfverr): present -> stamp; absent -> the default
         # stamp and the geometry block starts at byte 0 (rewind branch)
         version, git_hash = "00.000.000", None
         pos0 = fh.tell()
-        payload = _read_fortran_record(fh)
+        payload = _read_fortran_record(fh, marker_width)
         if payload is not None and len(payload) >= 17 \
                 and payload[:7] == b"VERSION":
             version, git_hash = _parse_version_record(payload)
@@ -697,7 +733,7 @@ def _read_binary(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fpla
             count = _count(spec, nx, ny, ns,
                            nstra if nstra is not None else _DEF_NSTRA)
             pos = fh.tell()
-            head = _read_header_record(fh)
+            head = _read_header_record(fh, marker_width)
             if head is None:
                 if spec.optional:
                     continue
@@ -713,7 +749,7 @@ def _read_binary(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fpla
                     continue
                 raise B2fplasmaFormatError(
                     f"{p}: expected record {spec.name!r}, found "
-                    f"{hname!r} at byte {pos} — out of sequence, or a "
+                    f"{hname!r} at byte {pos}: out of sequence, or a "
                     f"variant layout this version gate does not know"
                     f"{_mismatch_hint(hname)}"
                 )
@@ -725,21 +761,56 @@ def _read_binary(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fpla
                 present.append(rec)
                 continue
             if spec.name == "nstra":
-                rec.offset = fh.tell() + 4  # past the leading marker
-                data = _read_fortran_record(fh)
+                rec.offset = fh.tell() + marker_width
+                data = _read_fortran_record(fh, marker_width)
+                if data is None or len(data) < 4:
+                    raise B2fplasmaFormatError(
+                        f"{p}: record 'nstra' truncated before payload"
+                    )
                 (nstra,) = struct.unpack("<i", data[:4])
                 pl.nstra = nstra
                 present.append(rec)
                 continue
-            rec.offset = fh.tell() + 4  # past the leading marker
-            fh.seek(rec.offset)
-            fh.seek(n0 * 8 + 4, 1)  # payload + trailing marker
+            expected_bytes = n0 * 8
+            rec_start = fh.tell()
+            pre = fh.read(marker_width)
+            if len(pre) < marker_width:
+                raise B2fplasmaFormatError(
+                    f"{p}: record {spec.name!r} truncated before leading "
+                    f"marker at byte {rec_start}"
+                )
+            (n_pre,) = struct.unpack(fmt, pre)
+            if n_pre != expected_bytes:
+                raise B2fplasmaFormatError(
+                    f"{p}: record {spec.name!r} length marker is {n_pre} "
+                    f"bytes, expected {expected_bytes} at byte {rec_start}"
+                )
+            rec.offset = rec_start + marker_width
+            end_pos = rec.offset + expected_bytes + marker_width
+            if end_pos > file_size:
+                raise B2fplasmaFormatError(
+                    f"{p}: record {spec.name!r} truncated: needs {end_pos} "
+                    f"bytes, file is {file_size} bytes"
+                )
+            fh.seek(rec.offset + expected_bytes)
+            suf = fh.read(marker_width)
+            if len(suf) < marker_width:
+                raise B2fplasmaFormatError(
+                    f"{p}: record {spec.name!r} truncated before trailing "
+                    f"marker"
+                )
+            (n_suf,) = struct.unpack(fmt, suf)
+            if n_suf != n_pre:
+                raise B2fplasmaFormatError(
+                    f"{p}: record {spec.name!r} length markers disagree "
+                    f"({n_pre} before, {n_suf} after) at byte {rec_start}"
+                )
             present.append(rec)
 
         if fh.read(1):
             raise B2fplasmaFormatError(
                 f"{p}: trailing data after the last expected record "
-                f"'{seq[-1].name}' — unknown variant; refusing to guess"
+                f"'{seq[-1].name}' (unknown variant; refusing to guess)"
             )
         pl.records = present
         pl.expected = expected
@@ -749,9 +820,9 @@ def _read_binary(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fpla
         raise
 
 
-def _read_header_record(fh) -> tuple | None:
+def _read_header_record(fh, marker_width: int = 4) -> tuple | None:
     """Parse one 52-byte array header record; ``None`` at clean EOF."""
-    payload = _read_fortran_record(fh)
+    payload = _read_fortran_record(fh, marker_width)
     if payload is None:
         return None
     if len(payload) != _HEADER_PAYLOAD:
@@ -781,7 +852,7 @@ def _check_header(p, spec, magic, rtype, n0, count, dims_source) -> None:
     if n0 != count:
         raise B2fplasmaFormatError(
             f"{p}: record {spec.name!r} declares {n0} values, expected "
-            f"{count} — the grid dims ({dims_source}) do not fit this "
+            f"{count}: the grid dims ({dims_source}) do not fit this "
             f"file, or it is a layout variant. If the file was written "
             f"on another grid, pass the b2fstate path or dims explicitly"
         )
@@ -839,8 +910,11 @@ def _read_ascii(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fplas
             expected += 1
             count = _count(spec, nx, ny, ns,
                            nstra if nstra is not None else _DEF_NSTRA)
-            line = fh.readline()
-            if not line or not line.strip():
+            while True:
+                line = fh.readline()
+                if not line or line.strip():
+                    break
+            if not line:
                 if spec.optional:
                     continue
                 raise B2fplasmaFormatError(
@@ -856,7 +930,7 @@ def _read_ascii(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fplas
                     continue
                 raise B2fplasmaFormatError(
                     f"{p}: expected record {spec.name!r}, found "
-                    f"{hname or line.strip()!r} — out of sequence, or a "
+                    f"{hname or line.strip()!r}: out of sequence, or a "
                     f"variant layout this version gate does not know"
                     f"{_mismatch_hint(hname)}"
                 )
@@ -884,7 +958,7 @@ def _read_ascii(p: Path, nx: int, ny: int, ns: int, dims_source: str) -> B2fplas
         if tail:
             raise B2fplasmaFormatError(
                 f"{p}: trailing data after the last expected record "
-                f"'{seq[-1].name}' — unknown variant; refusing to guess"
+                f"'{seq[-1].name}' (unknown variant; refusing to guess)"
             )
         pl.records = present
         pl.expected = expected

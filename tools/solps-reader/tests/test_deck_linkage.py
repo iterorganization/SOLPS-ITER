@@ -7,7 +7,7 @@ nobody wrote; the page stage chased it after the whole build's work.
 These tests pin the single rule (the FAMILY's top-level baserun is the
 one directory both halves use), the completed-baserun guard (a baserun
 carrying run output is a run, never a deck), and the closing check
-(a dangling link refuses HERE, named — never at the page stage).
+(a dangling link refuses HERE, named, never at the page stage).
 """
 
 from __future__ import annotations
@@ -32,23 +32,19 @@ import runs_source  # noqa: E402
 # ---------------------------------------------------------------- fixtures
 
 def _catalog_copy(tmp: Path) -> Path:
-    """The builders + data + fonts + figures + the committed release
-    joins, WITHOUT the generated outputs — the recipe's start shape."""
+    """The builders + data + fonts + figures, WITHOUT the generated
+    outputs: the recipe's start shape."""
     dst = tmp / "pkg" / "catalog"
     shutil.copytree(
         CATALOG, dst,
         ignore=shutil.ignore_patterns("out", "__pycache__", "*.pyc"))
-    joins = dst / "out" / "deltarun_pages"
-    joins.mkdir(parents=True)
-    for j in sorted((CATALOG / "out" / "deltarun_pages").glob("*.json")):
-        shutil.copy2(j, joins / j.name)
     return dst
 
 
 def _write_b2time(path: Path) -> None:
-    """A tiny valid b2time.nc through the vendored writer: one time
+    """A tiny valid b2time.nc through the scipy writer: one time
     base (timesa, strictly increasing) and one settled monitor."""
-    from solps_reader._vendor.pupynere import NetCDFFile
+    from scipy.io import netcdf_file as NetCDFFile
     nc = NetCDFFile(str(path), "w")
     nc.createDimension("time", None)
     t = nc.createVariable("timesa", "d", ("time",))
@@ -123,10 +119,10 @@ def test_nested_run_without_a_family_deck_builds_green(
     rc, captured, out = _build(checkout_factory, tmp_path, monkeypatch,
                                capfd, root)
     assert rc == 0, captured.err
-    m = json.loads((out / "manifests" / "myruns__SYNTH1_demo__sub__run1.json")
+    m = json.loads((out / "manifests" / "runs" / "myruns__SYNTH1_demo__sub__run1.json")
                    .read_text(encoding="utf-8"))
     assert m["input_deck"] is None
-    assert not (out / "manifests" / "myruns__SYNTH1_demo__baserun.json"
+    assert not (out / "manifests" / "decks" / "myruns__SYNTH1_demo__baserun.json"
                 ).exists()
     fam_pg = (out / "site" / "myruns" / "SYNTH1_demo" / "index.html"
               ).read_text(encoding="utf-8")
@@ -144,10 +140,10 @@ def test_nested_run_links_the_family_deck(
     rc, captured, out = _build(checkout_factory, tmp_path, monkeypatch,
                                capfd, root)
     assert rc == 0, captured.err
-    m = json.loads((out / "manifests" / "myruns__SYNTH1_demo__sub__run1.json")
+    m = json.loads((out / "manifests" / "runs" / "myruns__SYNTH1_demo__sub__run1.json")
                    .read_text(encoding="utf-8"))
-    assert m["input_deck"] == "manifests/myruns__SYNTH1_demo__baserun.json"
-    assert (out / "manifests" / "myruns__SYNTH1_demo__baserun.json"
+    assert m["input_deck"] == "manifests/decks/myruns__SYNTH1_demo__baserun.json"
+    assert (out / "manifests" / "decks" / "myruns__SYNTH1_demo__baserun.json"
             ).is_file()
     fam_pg = (out / "site" / "myruns" / "SYNTH1_demo" / "index.html"
               ).read_text(encoding="utf-8")
@@ -158,7 +154,7 @@ def test_completed_baserun_is_a_run_not_a_deck(
         checkout_factory, tmp_path: Path, monkeypatch, capfd) -> None:
     """A baserun that itself carries run output is cataloged as a run;
     the deck pass names the fact in one line and writes no deck record
-    (the old behavior clobbered the run's record with the deck's)."""
+    for it."""
     root = tmp_path / "myruns"
     _write_run(root / "SYNTH1_demo", "run1")
     _write_run(root / "SYNTH1_demo", "baserun")
@@ -172,7 +168,7 @@ def test_completed_baserun_is_a_run_not_a_deck(
         "myruns/SYNTH1_demo/baserun", "myruns/SYNTH1_demo/run1"]
     assert index["decks"] == []
     base = json.loads(
-        (out / "manifests" / "myruns__SYNTH1_demo__baserun.json")
+        (out / "manifests" / "runs" / "myruns__SYNTH1_demo__baserun.json")
         .read_text(encoding="utf-8"))
     assert base["name"] == "myruns/SYNTH1_demo/baserun"
     assert "convergence" in base          # run-shaped, not deck-shaped
@@ -184,21 +180,22 @@ def test_completed_baserun_is_a_run_not_a_deck(
 
 def test_dangling_deck_link_refuses_named(tmp_path: Path) -> None:
     """The closing check, unit-pinned: a run record whose link names a
-    file the build did not write refuses HERE — named, exit-shaped as
-    a BuildRefusal — never as a page-stage crash; a satisfied link
+    file the build did not write refuses HERE, named, exit-shaped as
+    a BuildRefusal, never as a page-stage crash; a satisfied link
     passes silently."""
     md = tmp_path / "manifests"
-    md.mkdir()
-    (md / "g__fam__run1.json").write_text(json.dumps(
+    (md / "runs").mkdir(parents=True)
+    (md / "decks").mkdir(parents=True)
+    (md / "runs" / "g__fam__run1.json").write_text(json.dumps(
         {"name": "g/fam/run1",
-         "input_deck": "manifests/g__fam__baserun.json"}),
+         "input_deck": "manifests/decks/g__fam__baserun.json"}),
         encoding="utf-8")
     index = [{"name": "g/fam/run1",
-              "manifest": "manifests/g__fam__run1.json"}]
+              "manifest": "manifests/runs/g__fam__run1.json"}]
     with pytest.raises(build_manifests.BuildRefusal) as exc:
         build_manifests.verify_deck_links(md, index)
     assert "g/fam/run1" in str(exc.value)
     assert "g__fam__baserun.json" in str(exc.value)
-    (md / "g__fam__baserun.json").write_text(
+    (md / "decks" / "g__fam__baserun.json").write_text(
         json.dumps({"kind": "input_deck"}), encoding="utf-8")
     build_manifests.verify_deck_links(md, index)      # passes silently

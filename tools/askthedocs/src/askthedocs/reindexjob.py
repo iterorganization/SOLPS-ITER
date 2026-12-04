@@ -34,6 +34,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -53,24 +55,45 @@ def write_json_atomic(path: Path, document: Any) -> None:
     """One JSON document landing whole or not at all (temp file beside
     the target + os.replace: same directory, same filesystem, atomic
     swap).  The service reads these files at poll time, so a reader
-    can never observe a half-written frame or record."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(document), encoding="utf-8")
-    os.replace(tmp, path)
+    can never observe a half-written frame or record.  A write that
+    fails removes its temp file (as ``runtime.write_record`` does):
+    a home that fills leaves no ``.tmp`` beside the index."""
+    tmp = path.with_name(
+        f"{path.name}.{socket.gethostname()}.{os.getpid()}."
+        f"{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(document), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
-def _stream_frames(bar: Progress, frame_file: Path,
-                   stop: threading.Event) -> None:
+def _stream_frames(bar: Progress, frame_file: Path, stop: threading.Event,
+                   errors: list[str] | None = None) -> None:
     """Tail the capture bar into the frame file: sample about 1 Hz,
     write ATOMICALLY on change (the elapsed clock ticks every second,
     so a live run writes every tick; a still display costs nothing).
     The closing frame is written by the main thread after the driver
-    settles the display."""
+    settles the display.  A write that fails ends this thread (the
+    display's wire is lost, the build is not): one line goes to the
+    error stream and, through *errors*, into the result record, so
+    the service log names it whether the build lands or fails."""
     last: list[str] | None = None
     while True:
         lines = bar.frame()
         if lines != last:
-            write_json_atomic(frame_file, lines)
+            try:
+                write_json_atomic(frame_file, lines)
+            except Exception as exc:  # noqa: BLE001 - the build goes on
+                reason = getattr(exc, "strerror", None) or str(exc)
+                line = (f"the progress display of the rebuild stopped "
+                        f"({reason}); the build goes on and its result "
+                        "record says how it ended")
+                print(line, file=sys.stderr, flush=True)
+                if errors is not None:
+                    errors.append(line)
+                return
             last = lines
         if stop.wait(_FRAME_S):
             return
@@ -92,9 +115,9 @@ def main(argv: list[str] | None = None) -> int:
                          "(repeatable): the exact legs the service "
                          "resolved, so the child builds precisely "
                          "what the drift gate measured")
-    ap.add_argument("--build-dir", type=Path, required=True,
-                    help="the temporary build directory (cleaned by "
-                         "the driver on any failure)")
+    ap.add_argument("--build-dir", type=Path, default=None,
+                    help="optional temporary build directory (default: "
+                         "a fresh local temporary directory under $TMPDIR)")
     ap.add_argument("--final-dir", type=Path, required=True,
                     help="the directory the store and its companions "
                          "swap into on success")
@@ -119,8 +142,10 @@ def main(argv: list[str] | None = None) -> int:
     bar = Progress(capture=True, columns=73, rows=100_000,
                    ascii_only=False)
     stop = threading.Event()
+    # what the display's thread said when it died (the service logs it)
+    stream_errors: list[str] = []
     streamer = threading.Thread(
-        target=_stream_frames, args=(bar, args.frame_file, stop),
+        target=_stream_frames, args=(bar, args.frame_file, stop, stream_errors),
         daemon=True, name="askthedocs-reindex-frames")
     streamer.start()
     t0 = time.monotonic()
@@ -132,31 +157,66 @@ def main(argv: list[str] | None = None) -> int:
         # the process boundary as the record, never as a traceback
         stop.set()
         streamer.join(timeout=5.0)
-        import shutil
-        shutil.rmtree(args.build_dir, ignore_errors=True)
-        write_json_atomic(args.result_file, {
-            "ok": False,
-            "error": str(exc) or exc.__class__.__name__,
-            "duration_s": time.monotonic() - t0})
+        if args.build_dir is not None:
+            import shutil
+            shutil.rmtree(args.build_dir, ignore_errors=True)
+        err_msg = str(exc) or exc.__class__.__name__
+        try:
+            write_json_atomic(args.result_file, {
+                "ok": False,
+                "error": err_msg,
+                "duration_s": time.monotonic() - t0,
+                "stream_error": stream_errors[0] if stream_errors else None})
+        except OSError:
+            print(err_msg, file=sys.stderr, flush=True)
         return 1
     stop.set()
     streamer.join(timeout=5.0)
+
+    # the build-act staleness check runs after the swap succeeded so a
+    # failed rebuild never suppresses the notice; the line rides both the
+    # closing progress frame and the result record so the service logs it
+    # and the web UI shows it
+    from askthedocs import stamp
+    notice = stamp.check_and_notice(
+        repos.get("SOLPS-ITER"), args.final_dir,
+        remedy=setup_mod.install_remedy(repos.get("SOLPS-ITER")))
+    if notice:
+        print(notice, flush=True)
+
     # the closing frame: the driver's finish() settled the display
     # (this is the frame the poll keeps serving after the job lands)
-    write_json_atomic(args.frame_file, bar.frame())
-    write_json_atomic(args.result_file, {
-        "ok": True,
-        "duration_s": time.monotonic() - t0,
-        # summary-shaped on purpose: the service's job slot reads
-        # exactly these keys
-        "chunks": summary.get("chunks"),
-        "db_sha256": summary.get("db_sha256"),
-        "carry": summary.get("carry"),
-        # D-170 skip-and-name: additive; the web completion names
-        # these with the next client change (the F4 batch)
-        "failed_sources": [f["source"] for f in
-                           (summary.get("sources") or {}).get("failed")
-                           or []]})
+    closing = bar.frame()
+    if notice:
+        closing = [*closing, notice]
+    try:
+        write_json_atomic(args.frame_file, closing)
+    except OSError as exc:
+        reason = exc.strerror or str(exc) or exc.__class__.__name__
+        print(f"error: the rebuild finished but could not write its closing "
+              f"frame in {args.frame_file.parent}: {reason}",
+              file=sys.stderr, flush=True)
+    try:
+        write_json_atomic(args.result_file, {
+            "ok": True,
+            "duration_s": time.monotonic() - t0,
+            # summary-shaped on purpose: the service's job slot reads
+            # exactly these keys
+            "chunks": summary.get("chunks"),
+            "db_sha256": summary.get("db_sha256"),
+            "carry": summary.get("carry"),
+            # skip-and-name, additive on purpose: the web completion
+            # block names these with its next client change
+            "failed_sources": [f["source"] for f in
+                               (summary.get("sources") or {}).get("failed")
+                               or []],
+            "update_notice": notice,
+            "stream_error": stream_errors[0] if stream_errors else None})
+    except OSError as exc:
+        reason = exc.strerror or str(exc) or exc.__class__.__name__
+        print(f"error: the rebuild finished but could not write its result "
+              f"record in {args.result_file.parent}: {reason}",
+              file=sys.stderr, flush=True)
     return 0
 
 

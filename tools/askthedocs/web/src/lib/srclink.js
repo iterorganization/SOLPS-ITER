@@ -20,8 +20,8 @@
 // a conceptual input file of which the repo holds many copies; it
 // names no one document and links to none: sourceUrl answers null
 // and the caller renders plain text, never a dead-looking link.
-// amendment (owner ruling 2026-09-29): the rule STANDS — the
-// deck label still links to nothing — but the switch chunks'
+// The rule stands for the deck label: the
+// deck label still links to nothing, but the switch chunks'
 // documented content (name/default/type/description) comes from
 // exactly ONE real, pinned file, modules/B2.5's b2input.xml, so the
 // provenance row places a LINK to that file BESIDE the synthetic
@@ -109,6 +109,36 @@ export const PINNED_COMMITS = Object.freeze({
 		'd7b314aa604a16d32c8a12d4f5f3644e398385de'
 });
 
+let activePins = PINNED_COMMITS;
+
+/** Build a commit map from the service's GET /corpus payload, falling
+ *  back to PINNED_COMMITS only for repos not reported by /corpus. */
+export function pinsFromCorpus(corpus) {
+	if (!corpus || !Array.isArray(corpus.repos)) return PINNED_COMMITS;
+	const next = { ...PINNED_COMMITS };
+	for (const r of corpus.repos) {
+		if (!r || typeof r.name !== 'string') continue;
+		if (typeof r.commit === 'string' && r.commit.trim()) {
+			next[r.name] = r.commit.trim();
+		} else if (r.commit === null || r.commit === '') {
+			delete next[r.name];
+		}
+	}
+	return Object.freeze(next);
+}
+
+/** Update the active commit map from a live /corpus payload. */
+export function setCorpusPins(corpus) {
+	activePins = pinsFromCorpus(corpus);
+	return activePins;
+}
+
+/** Current active commit map (live /corpus commits once loaded, else
+ *  PINNED_COMMITS). */
+export function getCorpusPins() {
+	return activePins;
+}
+
 function fortranAnchor(source, text) {
 	if (!text) return '';
 	// the range lives in the chunk's LEADING header (line 2 of the
@@ -150,7 +180,7 @@ export function githubShowsRendered(source) {
  *  line anchor when the chunk's own header names its range.  `pins`
  *  is injectable for the fallback goldens — production callers never
  *  pass it. */
-export function sourceUrl(source, text = '', pins = PINNED_COMMITS) {
+export function sourceUrl(source, text = '', pins = activePins) {
 	const s = String(source ?? '');
 	const slash = s.indexOf('/');
 	if (slash < 1) return null; // no repo first segment ('b2mn.dat')
@@ -184,7 +214,7 @@ export function sourceUrl(source, text = '', pins = PINNED_COMMITS) {
 	};
 }
 
-/** 2026-10-18 dual-link ruling: sources whose canonical READABLE form
+/** Dual links: sources whose canonical READABLE form
  *  is a rendered site, not a repo blob.  The read path (source
  *  anchors) lands on the live page — always latest; the pinned GitHub
  *  blob (sourceUrl above, unchanged) stays the proof path, labeled
@@ -218,7 +248,7 @@ export function pageUrl(source) {
 
 /** The chunk-source-namespace path of the switch documentation's
  *  origin — the ONE real, pinned file behind every b2mn.dat switch
- * chunk's documented content (the ruling above). */
+ * chunk's documented content (the rule above). */
 const SWITCH_DOCS_SOURCE =
 	'SOLPS-ITER/modules/B2.5/src/documentation/b2input.xml';
 
@@ -228,10 +258,10 @@ const SWITCH_DOCS_SOURCE =
  *  B2.5 module repo, PINNED_COMMITS' submodule pin), never a
  *  hardcoded URL — a corpus re-scan that moves B2.5 moves this link
  *  together with every other one (the mirror golden follows the
- *  manifest).  File-level, no #L anchor (the ruling above: the
+ * manifest).  File-level, no #L anchor (the rule above: the
  *  switch name — the citation's section — is the precision
  *  instrument).  `pins` injectable for the fallback golden, exactly
  *  like sourceUrl's. */
-export function switchDocsUrl(pins = PINNED_COMMITS) {
+export function switchDocsUrl(pins = activePins) {
 	return sourceUrl(SWITCH_DOCS_SOURCE, '', pins);
 }

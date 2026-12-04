@@ -11,11 +11,22 @@ by side without module-name collisions).
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
-from askthedocs import state, store
+from askthedocs import corpus, floor, state, store
+
+# starlette 1.7, the newest line that runs on Python 3.10, has a test
+# client that delivers no open stream there: a test that reads the
+# reindex stream waits forever.  The stream itself runs live on 3.10
+# (the service, over a real socket); its tests skip below 3.11.
+NO_STREAM_ON_310 = pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="the test client of starlette 1.7 delivers no open stream "
+           "on 3.10; the stream itself runs live there")
 
 # the real declaration list, order included (the floor reads
 # .gitmodules in file order)
@@ -47,7 +58,7 @@ def make_checkout(tmp: Path, *, base: str = "repos",
                   uninitialized: frozenset[str] = frozenset(),
                   optional: tuple[str, ...] = ()) -> Path:
     """A synthetic repos root: a checkout shaped like SOLPS-ITER (named
-    *iter_name* — a clone may carry any name), with every
+    *iter_name*, a clone may carry any name), with every
     initializable submodule initialized except *uninitialized*; the
     optional legs named in *optional* exist beside it."""
     root = tmp / base
@@ -120,6 +131,65 @@ def live_source(tmp_path: Path) -> Path:
     src.parent.mkdir(parents=True, exist_ok=True)
     src.write_text("synthetic documentation source\n", encoding="utf-8")
     return src
+
+
+@pytest.fixture
+def built(tmp_path: Path):
+    """A service over a REAL mini-build: a synthetic checkout with
+    indexable content, its index, and a client that proves itself.
+    Returns the client, the checkout root and the folder of the
+    index."""
+    from askthedocs import service
+    from askthedocs.setup import run_setup
+
+    root = make_indexable_checkout(tmp_path / "tree")
+    share = tmp_path / "share"
+    run_setup(root / "SOLPS-ITER", share=share, install_icon=False)
+    repos = {floor.ITER_REPO: root / "SOLPS-ITER"}
+    app = service.create_app(db_path=share / "askthedocs.db", repos=repos)
+    return service_client(app), root, share
+
+
+@pytest.fixture
+def vanish_before_hashing(monkeypatch):
+    """Make one corpus file vanish between its listing and its
+    hashing, the way a pull or a move does under a freshness check.
+    Call it with the file: from then on the file is removed at the
+    moment a check is about to hash it."""
+    real = corpus.sha256_file
+
+    def vanish(path: Path) -> None:
+        def racing(target, *args, **kwargs):
+            if Path(target) == path and path.exists():
+                path.unlink()
+            return real(target, *args, **kwargs)
+
+        monkeypatch.setattr(corpus, "sha256_file", racing)
+
+    return vanish
+
+
+@pytest.fixture
+def make_unreadable():
+    """Make files unreadable for this user (a permission error on
+    every later open). The files are made readable again when the
+    test ends."""
+    made: list[Path] = []
+
+    def make(path: Path) -> None:
+        made.append(path)
+        path.chmod(0)
+
+    yield make
+    for path in made:
+        path.chmod(0o644)
+
+
+#: root reads every file and Windows protects none, so nowhere there
+#: can a test make a file unreadable
+needs_unreadable_files = pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="this user reads every file, so none can be made unreadable")
 
 
 def make_indexable_checkout(tmp: Path) -> Path:
@@ -212,6 +282,19 @@ def make_corpus_store(dir_path: Path, rows: list[dict],
     return db_path
 
 
+def service_client(application):
+    """A test client for one service application, as
+    ``askthedocs.service.create_app`` builds it. It proves itself the
+    way a script does on every request: with the application's own ign
+    in the header. A test of the refusals builds a plain
+    ``TestClient`` instead."""
+    from fastapi.testclient import TestClient
+
+    from askthedocs import runtime
+    return TestClient(application, headers={
+        runtime.IGN_HEADER: application.state.session.ign.hex()})
+
+
 @pytest.fixture(autouse=True)
 def _clean_repos_root_env(tmp_path, monkeypatch):
     """Ladder hygiene for every test: neither repos-root variable nor
@@ -222,12 +305,14 @@ def _clean_repos_root_env(tmp_path, monkeypatch):
     earlier test set on the locate module never survives into the
     next one, and HOME itself is sandboxed away from the real user
     (a redirected build now writes its recorded home into the default
-    location — a test must never touch the machine's own)."""
+    location; a test must never touch the machine's own)."""
     from askthedocs import floor, locate
     monkeypatch.delenv(floor.REPOS_ENV, raising=False)
     monkeypatch.delenv("SOLPSTOP", raising=False)
     monkeypatch.delenv(locate.DB_ENV, raising=False)
     monkeypatch.delenv(locate.HOME_ENV, raising=False)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     locate.set_index_home(None)
     yield

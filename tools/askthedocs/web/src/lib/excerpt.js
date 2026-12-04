@@ -1,5 +1,4 @@
-//  display-path corpus hygiene (api mode ONLY; the static
-// face is frozen and its data path never imports this module).
+//  display-path corpus hygiene.
 //
 // The corpus is PDF-extracted, and two extraction artifacts follow it
 // into every display: table-of-contents lines whose dot leaders
@@ -7,8 +6,8 @@
 // and end-of-line hyphenation left as a hard break mid-word
 // ("diver-\ntor").  Both are repaired in the DISPLAY path only —
 // the store, the API rows and the ranking are untouched (§4: ranking
-// is not ours to change; tests/test_excerpt_us019.py pins the
-// chunk-ID order before/after).
+// is not ours to change; the chunk-ID order is the same before
+// and after the repair).
 //
 // All functions are pure string -> string/boolean: framework-free,
 // node-testable, deterministic.
@@ -105,7 +104,7 @@ export function contentsRow(rawSnippet) {
 	return dots / rawSnippet.length >= TOC_DENSITY;
 }
 
-/** The full api-mode snippet treatment: joined text for display +
+/** The full snippet treatment: joined text for display +
  *  the contents-row flag (computed on the RAW snippet — density is a
  *  property of what the corpus holds, not of the collapse). */
 export function cleanSnippet(raw) {

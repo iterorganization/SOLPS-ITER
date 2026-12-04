@@ -1,13 +1,15 @@
-"""The setup verb's ruled behaviors: the idempotent second run (an
+"""The setup verb's behavior: the idempotent second run (an
 existing index is never rebuilt silently), the absent-optional-leg
 naming on zero-hit answers, and the fourth leg verdict."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from askthedocs import api, state, verdicts
 from askthedocs.setup import run_setup
+from tests.conftest import needs_unreadable_files
 
 
 def test_second_run_reports_never_rebuilds(checkout: Path,
@@ -84,7 +86,7 @@ def test_absent_verdict_rollup(checkout_factory):
 
 def test_setup_resolves_a_differently_named_clone_from_within(
         indexable_checkout, tmp_path: Path, monkeypatch, capsys):
-    """The reviewer's shape, end to end: setup launched from inside a
+    """The whole flow, end to end: setup launched from inside a
     clone whose folder is NOT named SOLPS-ITER resolves THAT clone.
     Previously the ladder answered with a phantom standard-named
     sibling that does not exist, the floor passed vacuously, and the
@@ -121,7 +123,7 @@ def test_setup_home_flag_builds_into_the_chosen_home(
     monkeypatch.setenv("HOME", str(home))
 
     code = cli.main(["setup", str(indexable_checkout / "SOLPS-ITER"),
-                     "--home", str(scratch), "--no-icon"])
+                     "--home", str(scratch)])
     out = capsys.readouterr().out
     assert code == 0
     # the whole index moved: database + manifest + companions + the
@@ -137,6 +139,29 @@ def test_setup_home_flag_builds_into_the_chosen_home(
     assert f"index home: {scratch}" in out
     assert f"export ASKTHEDOCS_HOME={scratch}" in out
     assert "what's next:" in out  # the build completed
+
+
+def test_setup_icon_flag_installs_the_desktop_icon(
+        indexable_checkout, tmp_path: Path, monkeypatch, capsys):
+    """--icon is the opt-in: the CLI flag alone turns the desktop
+    icon on for that build; without it the same command writes the
+    index and nothing else (the default pin lives beside the
+    completion-block tests)."""
+    from askthedocs import cli
+    from askthedocs import shortcut
+    fake_home = tmp_path / "home"
+    scratch = tmp_path / "scratch"
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(shortcut, "_cli_path",
+                        lambda: tmp_path / "bin" / "askthedocs")
+    code = cli.main(["setup", str(indexable_checkout / "SOLPS-ITER"),
+                     "--home", str(scratch), "--icon"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Icon startup: " in out
+    if sys.platform == "darwin":
+        assert (fake_home / "Applications" / "Askthedocs.app"
+                / "Contents" / "MacOS" / "askthedocs-open").is_file()
 
 
 def test_setup_env_var_builds_into_the_home(
@@ -186,3 +211,42 @@ def test_setup_second_run_reads_the_redirected_home(
     assert (scratch / "repos-root").is_file()  # the record moved too
     assert not (tmp_path / "home" / ".local" / "share" /
                 "askthedocs").exists()
+
+
+# ------------------------------------------ a corpus that changes under a check
+#
+# The second run of setup is a freshness check too. An index is still
+# never rebuilt silently: a file that vanished shows as drift, a file
+# that cannot be read is named, and in both cases the index stands.
+
+DOC = "SOLPS-ITER/doc/intro.rst"
+
+
+def test_second_run_reports_a_file_that_vanished_under_the_check(
+        built, capsys, vanish_before_hashing):
+    _client, root, share = built
+    db = share / "askthedocs.db"
+    before = db.read_bytes()
+    vanish_before_hashing(root / DOC)
+    code = run_setup(root / "SOLPS-ITER", share=share)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "freshness: DRIFT: 0 new, 0 changed, 1 removed" in out
+    assert db.read_bytes() == before      # nothing was rebuilt
+
+
+@needs_unreadable_files
+def test_second_run_names_a_file_that_cannot_be_read(
+        built, capsys, make_unreadable):
+    _client, root, share = built
+    db = share / "askthedocs.db"
+    before = db.read_bytes()
+    make_unreadable(root / DOC)
+    code = run_setup(root / "SOLPS-ITER", share=share)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert ("  a corpus file cannot be read: "
+            f"{DOC} (Permission denied); freshness cannot be judged "
+            "until the file is readable") in out
+    assert "to rebuild anyway: askthedocs setup --force" in out
+    assert db.read_bytes() == before      # nothing was rebuilt

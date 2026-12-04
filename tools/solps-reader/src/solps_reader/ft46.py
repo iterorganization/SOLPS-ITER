@@ -24,6 +24,11 @@ from typing import TextIO
 import numpy as np
 
 from .ft44 import TITLED_MIN_VERSION, _FIELD_TITLE_RE
+from solps_reader._fortran_float import (
+    LineCounter,
+    parse_fortran_floats_or_label,
+)
+from solps_reader.unknown_format import NEWER_READER
 
 #: Versions the MATLAB reference reader accepts (read_ft46.m:25-27).  Unlike
 #: fort.44 — where the real file outdates the MATLAB check — the real
@@ -85,10 +90,14 @@ def read_header(fh: TextIO) -> Ft46Header:
         raise Ft46FormatError(
             f"fort.46 line 1 must start with two integers, got {tokens!r}"
         ) from exc
+    if ntri < 1:
+        raise Ft46FormatError(
+            f"fort.46 header ntri must be positive, got ntri={ntri}"
+        )
     if version not in SUPPORTED_VERSIONS:
         raise Ft46FormatError(
             f"unknown fort.46 format version {version} "
-            f"(supported: {sorted(SUPPORTED_VERSIONS)})"
+            f"(supported: {sorted(SUPPORTED_VERSIONS)}). {NEWER_READER}"
         )
     git_hash = tokens[2] if len(tokens) > 2 else None
 
@@ -108,6 +117,11 @@ def read_header(fh: TextIO) -> Ft46Header:
         raise Ft46FormatError(
             f"fort.46 line 2 must start with three integers, got {tokens!r}"
         ) from exc
+    if natm < 0 or nmol < 0 or nion < 0:
+        raise Ft46FormatError(
+            f"fort.46 species counts must be non-negative, got "
+            f"natm={natm}, nmol={nmol}, nion={nion}"
+        )
 
     # Species labels: natm atom lines, then nmol molecule lines, then nion
     # ion lines.  MATLAB skips these unread (read_ft46.m:38-48, "for now,
@@ -140,12 +154,6 @@ def _read_labels(fh: TextIO, count: int, kind: str) -> list[str]:
             raise Ft46FormatError(f"EOF while reading {kind} species label")
         labels.append(line.strip())
     return labels
-
-
-def read_ft46_header(path: str | Path) -> Ft46Header:
-    """Open ``path`` and return its parsed fort.46 header."""
-    with open(path, encoding="latin-1") as fh:
-        return read_header(fh)
 
 
 # --------------------------------------------------------------------------
@@ -308,6 +316,7 @@ def _read_legacy_fields(fh: TextIO, header: Ft46Header) -> list[Ft46Field]:
 def _read_block_values(fh: TextIO, count: int, name: str) -> list[float]:
     """Collect ``count`` floats for one block, fscanf-``%e`` style."""
     values: list[float] = []
+    block_line = 0
     while len(values) < count:
         line = fh.readline()
         if not line:
@@ -315,22 +324,33 @@ def _read_block_values(fh: TextIO, count: int, name: str) -> list[float]:
                 f"fort.46 field {name!r}: EOF after {len(values)} of "
                 f"{count} values"
             )
+        block_line += 1
+        lineno = getattr(fh, "lineno", block_line)
         if _FIELD_TITLE_RE.match(line.strip()) is not None:
-            # Next block started before this one was complete — the size
+            # Next block started before this one was complete; the size
             # check read_ft44_rfield.m:26-27 fails in MATLAB the same way.
             raise Ft46FormatError(
                 f"fort.46 field {name!r}: found only {len(values)} of "
                 f"{count} values before the next block title"
             )
-        tokens = line.split()
-        try:
-            parsed = [float(t) for t in tokens]
-        except ValueError:
-            continue  # non-numeric line — skipped
-        if not parsed:
+        if not line.strip():
             continue  # blank line
+        try:
+            parsed = parse_fortran_floats_or_label(line)
+        except ValueError as exc:
+            raise Ft46FormatError(
+                f"fort.46 field {name!r} at line {lineno}: {exc}"
+            ) from exc
+        if parsed is None:
+            if values:
+                raise Ft46FormatError(
+                    f"fort.46 field {name!r} at line {lineno}: unexpected "
+                    f"non-numeric line {line.strip()!r} after {len(values)} "
+                    f"of {count} values"
+                )
+            continue  # label line before values start
         # fscanf stops mid-line once n values are in; the remainder of the
-        # line is then consumed by the next fgetl — readline already did that.
+        # line is then consumed by the next fgetl; readline already did that.
         values.extend(parsed[: count - len(values)])
     return values
 
@@ -361,7 +381,8 @@ def _reshape(values: list[float], header: Ft46Header, name: str) -> np.ndarray:
 
 def read_ft46(path: str | Path) -> Ft46:
     """Parse a complete fort.46 file (header + all field blocks)."""
-    with open(path, encoding="latin-1") as fh:
+    with open(path, encoding="latin-1") as raw_fh:
+        fh = LineCounter(raw_fh)
         header = read_header(fh)
         fields = read_fields(fh, header)
     return Ft46(header=header, fields=fields)
