@@ -1,0 +1,13 @@
+# regenerables — pip and pytest recreate these on every install/run;
+# ignored here (not only at the repo root) so the rule travels with
+# the folder and no clone's status ever dirties. Root-anchored: the
+# built catalog tree (catalog/out) is a build product of every catalog tree,
+# never committed (the gate's expected-manifest is the committed
+# anchor).
+/build/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+/catalog/out/
