@@ -9,6 +9,9 @@ LATEX ?= $(shell which_latex)
 LATEX_VERSION = $(shell ${LATEX} --version | head -1 | cut -d ' ' -f 5 | cut -c 1-4 )
 PDFTOPS ?= $(shell which_pdftops)
 LATEXMK ?= latexmk
+# Longest commit subject kept in solps-iter_git.log: a longer line
+# overflows TeX's maximum dimension in the listing of the appendix
+GITLOG_MAXLEN = 500
 PYTHON ?= python
 INCLUDES = b2cdca.F b2cdci.F b2cdcn.F b2cdcr.F b2cdcv.F B2_5.Makefile B2_5.config.ITER.ifort64 B2_5.config.common.ifort64 solps-iter_git.log b2plot.commands SOLPS_versions LICENSE.tex CONTRIBUTING.tex Old_packages.tex
 ifeq ($(shell [ -s ${B25DIR}/src/modules/b2mod_dimensions.F ] && echo yes || echo no ),yes)
@@ -226,7 +229,7 @@ SOLPS_versions: force
 	@if cmp -s SOLPS_versions_new SOLPS_versions ; then rm SOLPS_versions_new ; else mv SOLPS_versions_new SOLPS_versions ; fi
 
 solps-iter_git.log: ${MAKES}
-	( cd ${SOLPSTOP} ; ${GIT} log --oneline | sed -e "s:ü:ue:g" -e "s:ö:oe:g" -e "s:≥:>=:g" -e "s:≤:<=:g" ) > solps-iter_git.log
+	( cd ${SOLPSTOP} ; ${GIT} log --format='%h %<(${GITLOG_MAXLEN},trunc)%s' | sed -e 's: *$$::' -e "s:ü:ue:g" -e "s:ö:oe:g" -e "s:≥:>=:g" -e "s:≤:<=:g" ) > solps-iter_git.log
 
 update_log: solps-iter_git.log
 
