@@ -83,8 +83,8 @@ name changes nothing here).
 | File | Consumed by | Derived into | Displayed |
 |---|---|---|---|
 | `b2.log`, `b2.log.gz` (symlinks to `run.log`/`run.log.gz`) | — | — | omitted: `legacy-log`; the content follows the current name's rule, the link itself is provenance |
-| `fort.21`, `fort.22` | — | — | omitted: `legacy-input`; superseded transport inputs kept for backward compatibility; inventory + md5 only |
-| `H2VIBR`, `AMMONX`, `HYDHEL`, `METHANE`, `SPUTER` | — | — | omitted: `legacy-input`; optional EIRENE namelist files the family may link in; inventory + md5 only |
+| `fort.21`, `fort.22`, `ftn21`, `ftn22` | — | — | omitted: `legacy-input`; TRIM/Marlowe surface database links (or compiler-prefixed equivalents) kept for backward compatibility; inventory + md5 only |
+| `AMJUEL`, `H2VIBR`, `AMMONX`, `HYDHEL`, `METHANE`, `PHOTON`, `POLARI`, `SPUTER`, `graphite_ext.dat`, `mo_ext.dat`, `stra.dat`, `weis.dat` | — | — | omitted: `legacy-input`; standard B2.5 (`$SOLPSTOP/modules/B2.5/Database`) and EIRENE (`$SOLPSTOP/modules/Eirene/Database`) database files the family may link in; inventory + md5 only |
 
 ## Machine-readable rules
 
@@ -112,11 +112,20 @@ tables); `monitor-tail`, `trace`, `ps-snapshot`, `fort-block`,
   {"pattern": "b2.log*",                          "rule": "legacy-log"},
   {"pattern": "fort.21",                          "rule": "legacy-input"},
   {"pattern": "fort.22",                          "rule": "legacy-input"},
+  {"pattern": "ftn21",                            "rule": "legacy-input"},
+  {"pattern": "ftn22",                            "rule": "legacy-input"},
+  {"pattern": "AMJUEL",                           "rule": "legacy-input"},
   {"pattern": "H2VIBR",                           "rule": "legacy-input"},
   {"pattern": "AMMONX",                           "rule": "legacy-input"},
   {"pattern": "HYDHEL",                           "rule": "legacy-input"},
   {"pattern": "METHANE",                          "rule": "legacy-input"},
+  {"pattern": "PHOTON",                           "rule": "legacy-input"},
+  {"pattern": "POLARI",                           "rule": "legacy-input"},
   {"pattern": "SPUTER",                           "rule": "legacy-input"},
+  {"pattern": "graphite_ext.dat",                 "rule": "legacy-input"},
+  {"pattern": "mo_ext.dat",                       "rule": "legacy-input"},
+  {"pattern": "stra.dat",                         "rule": "legacy-input"},
+  {"pattern": "weis.dat",                         "rule": "legacy-input"},
   {"pattern": "b2time.nc*",                       "rule": "b2time"},
   {"pattern": "b2fstate*",                        "rule": "b2fstate"},
   {"pattern": "b2fplasma*",                       "rule": "b2fplasma"},

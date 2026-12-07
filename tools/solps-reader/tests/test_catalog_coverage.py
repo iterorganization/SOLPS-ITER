@@ -75,10 +75,12 @@ def test_legacy_compatibility_names_are_in_the_map() -> None:
     list, including the names today's globs happen to cover: a
     future glob narrowing must not reopen the hole)."""
     rules = _rules()
-    names = ["b2.log", "b2.log.gz", "fort.21", "fort.22", "fort.33",
-             "fort.34", "fort.35", "H2VIBR", "AMMONX", "HYDHEL",
-             "METHANE", "SPUTER", "param.dg", "uinput.dg",
-             "uinput.trg", "dg.trg", "dg.dgo", "dg.equ", "dg.str"]
+    names = ["b2.log", "b2.log.gz", "fort.21", "fort.22", "ftn21", "ftn22",
+             "fort.33", "fort.34", "fort.35", "AMJUEL", "H2VIBR", "AMMONX",
+             "HYDHEL", "METHANE", "PHOTON", "POLARI", "SPUTER",
+             "graphite_ext.dat", "mo_ext.dat", "stra.dat", "weis.dat",
+             "param.dg", "uinput.dg", "uinput.trg", "dg.trg", "dg.dgo",
+             "dg.equ", "dg.str"]
     unruly = [n for n in names
               if not any(fnmatch.fnmatchcase(n, r["pattern"])
                          for r in rules)]

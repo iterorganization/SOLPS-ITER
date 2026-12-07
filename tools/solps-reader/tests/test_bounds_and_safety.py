@@ -1,4 +1,4 @@
-"""Header bounds, atomic catalog site swap, deck symlink containment, and Windows path tests."""
+"""Header bounds, atomic catalog site swap, deck symlink handling, and Windows path tests."""
 from __future__ import annotations
 
 import importlib.util
@@ -85,10 +85,18 @@ def test_ft44_and_ft46_refuse_zero_dimensions(tmp_path: Path) -> None:
         ft46.read_ft46(f46_sp)
 
 
-def test_deck_manifest_refuses_symlink_outside_root(tmp_path: Path) -> None:
+def test_deck_manifest_allows_external_symlinks_and_skips_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     bm = _load_catalog_mod("build_manifests")
-    outside = tmp_path / "outside.dat"
-    outside.write_text("external data", encoding="utf-8")
+    db_dir = tmp_path / "SOLPS-ITER" / "modules" / "B2.5" / "Database"
+    db_dir.mkdir(parents=True)
+    stra = db_dir / "stra.dat"
+    weis = db_dir / "weis.dat"
+    stra.write_text("standard stra database\n", encoding="utf-8")
+    weis.write_text("standard weis database\n", encoding="utf-8")
 
     root = tmp_path / "runs"
     deck = root / "FAM" / "baserun"
@@ -96,17 +104,50 @@ def test_deck_manifest_refuses_symlink_outside_root(tmp_path: Path) -> None:
     (deck / "real.dat").write_text("ok", encoding="utf-8")
     (deck / "in_tree_link.dat").symlink_to("real.dat")
     (deck / "broken_outside.dat").symlink_to(tmp_path / "does_not_exist.dat")
+    (deck / "stra.dat").symlink_to(stra)
+    (deck / "weis.dat").symlink_to(weis)
 
-    # Valid in-tree symlink and broken symlink both succeed cleanly.
+    # Valid in-tree symlinks, valid external symlinks (such as B2.5/EIRENE
+    # database links under $SOLPSTOP), and broken symlinks all succeed cleanly.
     ok_dm = bm.deck_manifest("grp", "FAM", deck, root=root)
     assert "real.dat" in ok_dm["files"]
     assert "in_tree_link.dat" in ok_dm["files"]
+    assert "stra.dat" in ok_dm["files"]
+    assert "weis.dat" in ok_dm["files"]
+    assert ok_dm["files"]["stra.dat"]["bytes"] == stra.stat().st_size
     assert "broken_outside.dat" not in ok_dm["files"]
 
-    # Symlink to a real file outside root is refused.
-    (deck / "escape.dat").symlink_to(outside)
-    with pytest.raises(bm.BuildRefusal, match="outside"):
-        bm.deck_manifest("grp", "FAM", deck, root=root)
+    # A baserun directory that is itself a symlink outside root is also allowed.
+    shared_deck = tmp_path / "shared_baserun"
+    shared_deck.mkdir()
+    (shared_deck / "fort.30").write_text("mesh\n", encoding="utf-8")
+    linked_fam = root / "FAM2"
+    linked_fam.mkdir()
+    linked_deck = linked_fam / "baserun"
+    linked_deck.symlink_to(shared_deck)
+    linked_dm = bm.deck_manifest("grp", "FAM2", linked_deck, root=root)
+    assert "fort.30" in linked_dm["files"]
+
+    # An unreadable external symlink target is noted and skipped per file
+    # instead of dropping the whole family deck manifest.
+    unreadable = tmp_path / "unreadable.dat"
+    unreadable.write_text("restricted", encoding="utf-8")
+    (deck / "restricted.dat").symlink_to(unreadable)
+    real_file_entry = bm.file_entry
+
+    def deny_restricted(p: Path) -> dict:
+        if p.name == "restricted.dat":
+            raise PermissionError(13, "Permission denied", str(p))
+        return real_file_entry(p)
+
+    monkeypatch.setattr(bm, "file_entry", deny_restricted)
+    partial_dm = bm.deck_manifest("grp", "FAM", deck, root=root)
+    err = capsys.readouterr().err
+    assert "restricted.dat" not in partial_dm["files"]
+    assert "stra.dat" in partial_dm["files"]
+    assert "real.dat" in partial_dm["files"]
+    assert "note: cannot read" in err
+    assert "restricted.dat" in err
 
 
 def test_build_catalog_swaps_site_atomically(

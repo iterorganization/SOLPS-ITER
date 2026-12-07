@@ -683,14 +683,12 @@ def deck_manifest(
     fort46 blocks here. Full recursive file inventory, sizes for all, MD5
     under the same 200 MB rule; .DS_Store (Finder metadata, not deck
     content) is skipped so the manifest stays stable under browsing.
-    Symlinks whose targets lie outside ``root`` (or ``deck_dir`` when
-    ``root`` is omitted) are refused rather than hashed.
+    Valid file symlinks (including links to standard B2.5/EIRENE database
+    files under $SOLPSTOP or shared inputs outside ``root``) are followed
+    and inventoried; broken symlinks are skipped, and an unreadable file or
+    symlink target is noted and skipped without failing the deck.
     """
-    boundary = (root if root is not None else deck_dir).resolve()
-    if not deck_dir.resolve().is_relative_to(boundary):
-        raise BuildRefusal(
-            f"{group_slug}/{family}/{DECK_DIR}: deck path resolves outside {boundary}"
-        )
+    _ = root  # retained for caller signature compatibility
     files: dict[str, dict] = {}
 
     def _unreadable(err: OSError) -> None:
@@ -706,19 +704,17 @@ def deck_manifest(
             if fn == ".DS_Store":
                 continue
             p = Path(dirpath) / fn
-            if p.is_symlink():
-                target = p.resolve()
-                if not target.is_relative_to(boundary):
-                    if _exists_quiet(target):
-                        rel_p = p.relative_to(deck_dir).as_posix()
-                        raise BuildRefusal(
-                            f"{group_slug}/{family}/{DECK_DIR}/{rel_p}: "
-                            f"symlink target {target} lies outside {boundary}"
-                        )
+            try:
+                if not p.is_file():
                     continue
-            if not p.is_file():
+                files[p.relative_to(deck_dir).as_posix()] = file_entry(p)
+            except OSError as exc:
+                rel_p = p.relative_to(deck_dir).as_posix()
+                _note_unreadable(
+                    p, exc,
+                    f"skipping {group_slug}/{family}/{DECK_DIR}/{rel_p}",
+                )
                 continue
-            files[p.relative_to(deck_dir).as_posix()] = file_entry(p)
     return {
         "name": f"{group_slug}/{family}/{DECK_DIR}",
         "kind": "input_deck",
