@@ -62,7 +62,7 @@ from solps_reader.cli import main as solps_reader_cli
 
 import runs_source
 from solps_reader import catalog_sources
-from build_manifests import BuildRefusal, family_diff_pairs
+from build_manifests import BuildRefusal, family_diff_pairs, run_in_progress
 
 HERE = Path(__file__).resolve().parent
 
@@ -115,11 +115,22 @@ def pair_slug(a: str, b: str) -> str:
 def _precheck(a: Path, b: Path) -> str | None:
     """The state-diff precondition, NAMED: same guard-box grid AND
     same species signature: exactly family_diff_pairs' rule."""
-    from solps_reader.state import read_b2fstate_header
-    try:
-        sa, sb = read_b2fstate_header(a), read_b2fstate_header(b)
-    except Exception as exc:
-        return f"unreadable b2fstate: {type(exc).__name__}: {exc}"
+    from solps_reader.state import B2fstateHeaderOnlyError, read_b2fstate_header
+    headers = []
+    for side in (a, b):
+        try:
+            headers.append(read_b2fstate_header(side, require_data=True))
+        except B2fstateHeaderOnlyError as exc:
+            ongoing = run_in_progress(side.parent)
+            if ongoing is not None:
+                return (
+                    f"run in progress (.status: {ongoing}); "
+                    "b2fstate has header only"
+                )
+            return f"unreadable b2fstate: {type(exc).__name__}: {exc}"
+        except Exception as exc:
+            return f"unreadable b2fstate: {type(exc).__name__}: {exc}"
+    sa, sb = headers
     if tuple(sa.grid_shape) != tuple(sb.grid_shape):
         return (f"grid {tuple(sa.grid_shape)} != {tuple(sb.grid_shape)} "
                 "(a diff deck needs the same grid)")
@@ -242,6 +253,22 @@ def _deck_write_stamp(out: Path, stamp_path: Path, key: str) -> None:
         pass
 
 
+def _probe_input_state_error(a: Path, b: Path) -> str | None:
+    """Return a reason string if either input b2fstate fails a full read.
+
+    Called only after ``state diff`` exits non-zero, so the happy path
+    incurs no extra reads while corrupt/truncated inputs are cleanly
+    distinguished from output-directory write failures (read-only/full home).
+    """
+    from solps_reader.state import B2fstateFormatError, read_b2fstate
+    for path in (a, b):
+        try:
+            read_b2fstate(path)
+        except (B2fstateFormatError, OSError) as exc:
+            return f"{path.name}: {exc}"
+    return None
+
+
 def _deck(
     a: Path,
     b: Path,
@@ -259,12 +286,18 @@ def _deck(
     # the summary's first line names both runs by their catalog names:
     # those read the same wherever this tree stands, so the deck's
     # bytes do not depend on a path
-    rc = solps_reader_cli(["state", "diff",
-                           _rel_or_abs(a, HERE),
-                           _rel_or_abs(b, HERE),
-                           "--names", name_a, name_b, "-o", str(out)])
+    try:
+        rc = solps_reader_cli(["state", "diff",
+                               _rel_or_abs(a, HERE),
+                               _rel_or_abs(b, HERE),
+                               "--names", name_a, name_b, "-o", str(out)])
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
     if rc == 0:
         _deck_write_stamp(out, stamp, key)
+    else:
+        if out.exists():
+            shutil.rmtree(out, ignore_errors=True)
     return rc
 
 
@@ -342,9 +375,15 @@ def main(argv: list[str]) -> int:
             except BuildRefusal as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
-            for family, pair, n_members, _failures in pairs:
+            for family, pair, n_members, failures in pairs:
                 if wanted is not None and family not in wanted:
                     continue
+                for member, reason in failures:
+                    print(
+                        f"warning: {group_slug}/{member}: skipping b2fstate "
+                        f"({reason})",
+                        file=sys.stderr,
+                    )
                 if pair is None:
                     print(f"skip {group_slug}/{family}: {n_members} "
                           "member(s), no pair passes the state-diff "
@@ -359,6 +398,14 @@ def main(argv: list[str]) -> int:
                            f"{group_slug}/{pair[1]}",
                            cache_dir=cache_dir)
                 if rc != 0:
+                    bad = _probe_input_state_error(a, b)
+                    if bad is not None:
+                        print(
+                            f"warning: {group_slug}/{family}: skipping diff "
+                            f"deck ({bad})",
+                            file=sys.stderr,
+                        )
+                        continue
                     return rc
                 n += 1
     if args.recorded:
@@ -382,6 +429,13 @@ def main(argv: list[str]) -> int:
             print(f"{label}: generating")
             rc = _deck(a_st, b_st, out, a_name, b_name, cache_dir=cache_dir)
             if rc != 0:
+                bad = _probe_input_state_error(a_st, b_st)
+                if bad is not None:
+                    print(
+                        f"warning: {label}: skipping diff deck ({bad})",
+                        file=sys.stderr,
+                    )
+                    continue
                 return rc
             n += 1
     print(f"{n} diff decks -> {out_figures}")

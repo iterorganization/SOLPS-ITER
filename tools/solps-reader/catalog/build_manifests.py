@@ -85,7 +85,7 @@ from solps_reader.ft44 import read_ft44
 from solps_reader.ft46 import read_header as ft46_read_header
 from solps_reader.nc import load_nc
 from solps_reader.cli import _classify_trace, _rollup_verdict, _time_bases
-from solps_reader.state import read_b2fstate_header
+from solps_reader.state import B2fstateHeaderOnlyError, read_b2fstate_header
 
 from f30_mesh import (
     ITER_MESH_DIMS, ITER_SURFACES, block3a_wlareas, read_fort30,
@@ -487,6 +487,41 @@ def _paint_wall_figure(run_dir: Path, root: Path, gate: dict,
     print(f"painted wall figure -> {out_png}")
 
 
+#: Last-line prefixes in SOLPS-ITER's ``.status`` file (written by
+#: ``scripts/update_solps_run_status`` from submit/QSUB scripts) that
+#: indicate a run has not finished yet. Terminal lines (``Finished on ...``,
+#: ``run KAPUTT ...``, ``Breaking the loop ...``) do not match.
+_ONGOING_STATUS_PREFIXES = (
+    "submitted",
+    "using solpstop",
+    "started",
+    "resubmitting",
+    "running",
+)
+
+
+def run_in_progress(run_dir: Path) -> str | None:
+    """Return the last non-empty line of ``run_dir/.status`` if it shows
+    the run is currently on-going, otherwise ``None``.
+
+    Missing, empty, unreadable, or finished ``.status`` files return
+    ``None`` without raising.
+    """
+    status_file = run_dir / ".status"
+    try:
+        text = status_file.read_text(encoding="latin-1")
+    except OSError:
+        return None
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    last = lines[-1]
+    low = last.lower()
+    if any(low.startswith(prefix) for prefix in _ONGOING_STATUS_PREFIXES):
+        return last
+    return None
+
+
 def analyze_run(run_dir: Path, root: Path) -> dict:
     """The NAME-INDEPENDENT heavy analysis of one run directory — the
     unit the stat-fingerprint cache stores.  Everything here reads the
@@ -531,6 +566,9 @@ def analyze_run(run_dir: Path, root: Path) -> dict:
             "absent": "b2time.nc not present in this run directory"}
     a["gate"] = wall_gate_outcome(
         run_dir, None if ft is None else ft.wall, root)
+    ongoing = run_in_progress(run_dir)
+    if ongoing is not None:
+        a["in_progress"] = ongoing
     return a
 
 
@@ -618,7 +656,7 @@ def build_manifest(run_dir: Path, root: Path, group_slug: str,
         "input_deck": deck_slug if (root / rel.parts[0] / DECK_DIR).is_dir() else None,
         "files": analysis["files"],
     }
-    for key in ("fort44", "wall", "fort46", "convergence"):
+    for key in ("fort44", "wall", "fort46", "convergence", "in_progress"):
         if key in analysis:
             m[key] = analysis[key]
     gate = dict(analysis["gate"])
@@ -751,9 +789,20 @@ def family_diff_pairs(
         if not st_file.is_file():
             continue
         try:
-            st = read_b2fstate_header(st_file)
+            st = read_b2fstate_header(st_file, require_data=True)
             sig = (tuple(st.grid_shape),
                    tuple((sp.zamin, sp.zamax, sp.zn, sp.am) for sp in st.species))
+        except B2fstateHeaderOnlyError as exc:
+            ongoing = run_in_progress(run_dir)
+            if ongoing is not None:
+                reason = (
+                    f"run in progress (.status: {ongoing}); "
+                    "b2fstate has header only"
+                )
+            else:
+                reason = f"{type(exc).__name__}: {exc}"
+            failures.setdefault(name.split("/")[0], []).append((name, reason))
+            continue
         except Exception as exc:
             failures.setdefault(name.split("/")[0], []).append(
                 (name, f"{type(exc).__name__}: {exc}"))
@@ -847,7 +896,7 @@ def comparisons_block(root: Path, group_slug: str) -> list[dict]:
 #: a parser fix, a new key): every cache entry invalidates, honestly.
 #: Nothing in any manifest or site records this number — it lives on
 #: the machine-local cache side only.
-ANALYSIS_VERSION = 3
+ANALYSIS_VERSION = 4
 
 
 def _stat_entry(path: Path) -> tuple[int, int] | None:
@@ -879,6 +928,10 @@ def analysis_fingerprint(run_dir: Path, root: Path) -> str:
         if info is not None:
             size, mtime = info
             h.update(f"run|{name}|{size}|{mtime}".encode("utf-8"))
+    status_info = _stat_entry(run_dir / ".status")
+    if status_info is not None:
+        size, mtime = status_info
+        h.update(f"run|.status|{size}|{mtime}".encode("utf-8"))
     rel = run_dir.relative_to(root)
     if rel.parts:
         mesh = root / rel.parts[0] / DECK_DIR / "fort.30"
@@ -1048,6 +1101,9 @@ def main(argv: list[str] | None = None) -> int:
                     # rebuild, until the run gains its b2time.nc
                     print(f"warning: {name}: no b2time.nc; "
                           "cataloged without convergence")
+                if analysis.get("in_progress"):
+                    print(f"note: {name}: run appears in progress "
+                          f"(.status: {analysis['in_progress']})")
                 m = build_manifest(run_dir, g["path"], g["slug"],
                                    analysis)
                 v = m["wall_geometry"]["verdict"]

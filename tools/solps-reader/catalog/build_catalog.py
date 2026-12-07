@@ -3341,15 +3341,21 @@ def build_run_page(
             f'<a href="{page_root}compare/{url(stem)}/index.html" '
             f'title="{html.escape(other)}">recorded A/B comparison vs '
             + html.escape(other.rsplit("/", 1)[-1]) + "</a>")
+    factsheet_rows = [
+        *provenance_rows(f44, f46),
+        ("grid", grid_line),
+        ("species", species_line),
+    ]
+    if m.get("in_progress"):
+        factsheet_rows.append(
+            ("run status",
+             f"in progress (.status: {html.escape(str(m['in_progress']))})")
+        )
+    factsheet_rows.append(("links", "<br>".join(links)))
     factsheet = (
         '<aside class="factsheet">\n'
         "<h2>Provenance</h2>\n"
-        + kv_rows([
-            *provenance_rows(f44, f46),
-            ("grid", grid_line),
-            ("species", species_line),
-            ("links", "<br>".join(links)),
-        ])
+        + kv_rows(factsheet_rows)
         + "</aside>\n"
     )
 
@@ -3560,14 +3566,20 @@ def self_run_section(sr: dict) -> str:
             f'<a href="../../compare/{url(stem)}/index.html" '
             f'title="{html.escape(other)}">recorded A/B comparison vs '
             + html.escape(other.rsplit("/", 1)[-1]) + "</a>")
+    self_rows = [
+        *provenance_rows(f44, f46),
+        ("convergence", badge((m.get("convergence") or {}).get("verdict"))),
+    ]
+    if m.get("in_progress"):
+        self_rows.append(
+            ("run status",
+             f"in progress (.status: {html.escape(str(m['in_progress']))})")
+        )
+    self_rows.append(("links", "<br>".join(links)))
     factsheet = (
         '<aside class="factsheet">\n'
         "<h3>Provenance</h3>\n"
-        + kv_rows([
-            *provenance_rows(f44, f46),
-            ("convergence", badge((m.get("convergence") or {}).get("verdict"))),
-            ("links", "<br>".join(links)),
-        ])
+        + kv_rows(self_rows)
         + "</aside>\n")
     flow = "\n".join([
         vs_base_section(sr.get("ss"), sr.get("fam_deck"), None,

@@ -41,7 +41,7 @@ from typing import TextIO
 
 import numpy as np
 
-from solps_reader.gmtry import _read_record, _read_version_line
+from solps_reader.gmtry import _HEADER_RE, _read_record, _read_version_line
 from solps_reader.unknown_format import NEWER_READER
 
 #: The six header records in writer order: (name, cf type).  Sources:
@@ -136,9 +136,25 @@ _STATE_RECORDS: tuple[tuple[str, str], ...] = (
 #: A file missing any of these fails in MATLAB exactly as it fails here.
 _REQUIRED_COUNT = 16
 
+#: Canonical state/flux record names for fast solution-start checks.
+_STATE_RECORD_NAMES: frozenset[str] = frozenset(name for name, _ in _STATE_RECORDS)
+
+#: Message used when a b2fstate carries only its startup header and no
+#: solution records (the crashed-run shape: b2mnds.F wrote the header,
+#: b2wups.F never wrote 'na'..fch_p).
+_HEADER_ONLY_MSG = (
+    "b2fstate contains only a header and no solution data "
+    "(missing 'na'; the run likely failed before writing a state)"
+)
+
 
 class B2fstateFormatError(ValueError):
     """Raised when a b2fstate/b2fstati file does not match the reference format."""
+
+
+class B2fstateHeaderOnlyError(B2fstateFormatError):
+    """Raised when a b2fstate carries only its startup header and no solution
+    records (missing 'na': crashed or still-running simulation)."""
 
 
 @dataclass(frozen=True)
@@ -238,10 +254,50 @@ class B2fstateHeader:
         return (*self.grid_shape, 2, self.ns)
 
 
-def read_b2fstate_header(path: str | Path) -> B2fstateHeader:
-    """Parse the header of a b2fstate/b2fstati file."""
+def _require_solution_start(fh: TextIO) -> None:
+    """Confirm solution records follow the header without parsing arrays.
+
+    B2.5 writes the six header records at startup and appends the state/flux
+    records starting with ``na`` at end of run (b2wups.F:113). A crashed run
+    leaves a header-only file whose stream ends before ``na``.
+    """
+    while True:
+        line = fh.readline()
+        if not line:
+            raise B2fstateHeaderOnlyError(_HEADER_ONLY_MSG)
+        if line.strip():
+            break
+    m = _HEADER_RE.match(line.rstrip("\n"))
+    if m is None or m.group("magic").rstrip() != "*cf:":
+        raise B2fstateFormatError(
+            f"expected a '*cf:' record header after b2fstate header, "
+            f"got {line!r}"
+        )
+    name = m.group("name").rstrip()
+    if name != "na" and name in _STATE_RECORD_NAMES:
+        raise B2fstateFormatError(
+            f"b2fstate is missing required record 'na' (first state record "
+            f"is {name!r})"
+        )
+
+
+def read_b2fstate_header(
+    path: str | Path,
+    *,
+    require_data: bool = False,
+) -> B2fstateHeader:
+    """Parse the header of a b2fstate/b2fstati file.
+
+    When ``require_data=True``, also peek the first non-blank line after
+    the header to confirm solution records begin (at least ``na`` is
+    present) without reading the state arrays. A header-only file (for
+    example from a crashed run) raises :class:`B2fstateFormatError`.
+    """
     with open(path, encoding="latin-1") as fh:
-        return read_header(fh)
+        header = read_header(fh)
+        if require_data:
+            _require_solution_start(fh)
+        return header
 
 
 def read_header(fh: TextIO) -> B2fstateHeader:
@@ -485,6 +541,8 @@ def read_fields(fh: TextIO, header: B2fstateHeader) -> dict[str, "np.ndarray | s
         if name not in fields
     ]
     if missing:
+        if not fields and missing[0] == "na":
+            raise B2fstateHeaderOnlyError(_HEADER_ONLY_MSG)
         raise B2fstateFormatError(
             f"b2fstate file ended before the required record {missing[0]!r} "
             f"(read_b2fstate.m:59-78 reads na..fch_p unconditionally). "
