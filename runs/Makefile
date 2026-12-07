@@ -194,7 +194,7 @@ else
 $(target_mn) : b2mn.dat b2fgmtry b2fpardf b2fstati b2frates
 endif
 	-rm -rf b2mn.exe.dir >& /dev/null ; mkdir b2mn.exe.dir ; cp $^ b2mn.exe.dir
-	-rm -f $(target_mn) $(target_astra) ${fort_lc}31 balance.nc b2_to_astra.dat >& /dev/null
+	-rm -f $(target_mn) $(target_astra) ${fort_lc}31 balance.nc b2_to_astra.dat .b2mn.exe.status >& /dev/null
 	save_initial_files
 	-cd b2mn.exe.dir ; [ -e ../b2faveri ] && cp -p ../b2faveri . || echo > /dev/null ; [ -s ../astra_to_b2.dat ] && cp -p ../astra_to_b2.dat . || echo > /dev/null
 ifndef STAND_ALONE
@@ -239,7 +239,7 @@ ifdef USE_IMPGYRO
 	mv .*.?* ${WD_EXT}/. ; mv ${fort_lc}150 ${WD_EXT}/. ; \
 	mv impgyro.* ${WD_EXT}/. ; mv preg ${WD_EXT}/. ; cp restart ${WD_EXT}/. ; mv restart ../.
 else
-	-cd b2mn.exe.dir ; mkdir tracing ; mkdir output ; copy_tracing_files ; mkdir batch_av ; mkdir run_av ; ${TIME} ${B2OBJ}/${B2EX}.exe ${RUN_OPTIONS} ; move_optional_files ; mv $(target_mn) .. >& /dev/null
+	cd b2mn.exe.dir ; mkdir tracing ; mkdir output ; copy_tracing_files ; mkdir batch_av ; mkdir run_av ; ${TIME} ${B2OBJ}/${B2EX}.exe ${RUN_OPTIONS} ; echo $$? > ../.b2mn.exe.status ; move_optional_files ; mv $(target_mn) .. >& /dev/null ; true
 endif
 	-[ -s ${fort_lc}30 ] || ( [ -s ../baserun/${fort_lc}30 ] || ( [ -s b2mn.exe.dir/${fort_lc}30 ] && mv b2mn.exe.dir/${fort_lc}30 . || ( [ -e b2mn.exe.dir/${fort_lc}30 ] && rm b2mn.exe.dir/${fort_lc}30 || echo > /dev/null ) ) )
 	-[ -s b2mn.exe.dir/b2faveri ] && mv b2mn.exe.dir/b2faveri . || ( [ -e b2mn.exe.dir/b2faveri ] && rm b2mn.exe.dir/b2faveri || echo > /dev/null )
@@ -299,6 +299,7 @@ ifdef IMAS_VERSION
 	-[ -s b2mn.exe.dir/shotnumber.history ] && mv b2mn.exe.dir/shotnumber.history . || echo > /dev/null
 endif
 	-rmdir b2mn.exe.dir
+	@rc=`cat .b2mn.exe.status 2>/dev/null || echo 0` ; rm -f .b2mn.exe.status ; [ "$$rc" = 0 ] || echo "b2mn executable exited with status $$rc" ; exit $$rc
 
 ifndef STAND_ALONE
 dbx.b2mn : b2mn.dat b2fgmtry b2fpardf b2fstati b2frates ${fort_lc}30 AMJUEL
