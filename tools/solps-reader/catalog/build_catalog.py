@@ -2874,9 +2874,27 @@ def switches_section(entry: dict | None,
         # makes a specified width include it; the switch table's
         # natural column is widest-name + that same padding)
         first_w = f' style="width:calc({names_w}ch + 18px)"'
+    def _switch_cell(name: str, e: dict, width_attr: str) -> str:
+        alias_of = e.get("alias_of")
+        over_alias = e.get("overridden_by_alias")
+        if alias_of:
+            shadow = (" (ignored: canonical set to non-default)"
+                      if e.get("shadowed_by") else "")
+            return (
+                f'<td class="mono"{width_attr}>{html.escape(name)}'
+                f'<br><span class="sub">alias of {html.escape(alias_of)}'
+                f'{shadow}</span></td>'
+            )
+        if over_alias:
+            return (
+                f'<td class="mono"{width_attr}>{html.escape(name)}'
+                f'<br><span class="sub">at default; B2.5 reads alias '
+                f'{html.escape(over_alias)}</span></td>'
+            )
+        return f'<td class="mono"{width_attr}>{html.escape(name)}</td>'
+
     rows = "\n".join(
-        f'<tr><td class="mono"{first_w if i == 0 else ""}>'
-        f'{html.escape(name)}</td>'
+        f'<tr>{_switch_cell(name, e, first_w if i == 0 else "")}'
         f'<td class="mono">{html.escape(e["value"])}</td>'
         f"{default_cell(e)}"
         f'<td>{html.escape(e["source_file"])}</td>'
@@ -2920,6 +2938,28 @@ def switches_section(entry: dict | None,
             '<thead><tr><th scope="col">Switch</th>'
             '<th scope="col">Value</th></tr></thead>\n'
             f"<tbody>\n{co_rows}\n</tbody>\n</table>")
+    shadowed = entry.get("alias_shadowed") or {}
+    if shadowed.get("count"):
+        sh_items = "\n".join(
+            f'<li><span class="mono">{html.escape(a)}</span> ignored; '
+            f'<span class="mono">{html.escape(c)}</span> wins</li>'
+            for a, c in sorted((shadowed.get("switches") or {}).items()))
+        parts.append(
+            f'<p class="sub">Overridden switch aliases (canonical set to '
+            f'non-default; canonical wins, {shadowed["count"]}):</p>\n'
+            f'<ul class="skips">\n{sh_items}\n</ul>')
+    over_def = entry.get("alias_overriding_default") or {}
+    if over_def.get("count"):
+        od_items = "\n".join(
+            f'<li><span class="mono">{html.escape(c)}</span> is at its '
+            f'default; B2.5 reads alias '
+            f'<span class="mono">{html.escape(a)}</span></li>'
+            for c, a in sorted((over_def.get("switches") or {}).items()))
+        parts.append(
+            f'<p class="sub">Canonical switches overridden by alias '
+            f'(canonical at documented default; B2.5 reads alias, '
+            f'{over_def["count"]}):</p>\n'
+            f'<ul class="skips">\n{od_items}\n</ul>')
     prohib = entry.get("obsolete_prohibited") or {}
     if prohib.get("count"):
         prohib_items = "\n".join(
@@ -2983,19 +3023,47 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
             run = p["run"]
             slug = "__".join(run.split("/"))
             vs = switchsets["runs"][run]["switches"][name]["vs_default"]
+            if p.get("shadowed_by"):
+                shadow_note = (
+                    f' <span class="sub">(ignored: '
+                    f'{html.escape(p["shadowed_by"])} wins)</span>'
+                )
+            elif p.get("overridden_by_alias"):
+                shadow_note = (
+                    f' <span class="sub">(at default; alias '
+                    f'{html.escape(p["overridden_by_alias"])} wins)</span>'
+                )
+            else:
+                shadow_note = ""
             chips.append(
                 # the page sits ONE under the site root (switches/);
                 # the run pages' depth-3 prefix would climb two levels
                 # above the site — caught live by C's href sweep
                 f'<a class="mono" href="../{url(run)}/index.html">'
                 f"{html.escape(run)}</a>"
-                f'<span class="mono"> = {html.escape(p["value"])}</span> {badge(vs)}'
+                f'<span class="mono"> = {html.escape(p["value"])}</span> '
+                f"{badge(vs)}{shadow_note}"
             )
+        alias_of = pairs[0].get("alias_of")
+        if alias_of:
+            if alias_of in inv:
+                alias_tag = (
+                    f'<br><span class="sub">alias of '
+                    f'<a class="mono" href="#{url(alias_of)}">'
+                    f'{html.escape(alias_of)}</a></span>'
+                )
+            else:
+                alias_tag = (
+                    f'<br><span class="sub">alias of '
+                    f'<span class="mono">{html.escape(alias_of)}</span></span>'
+                )
+        else:
+            alias_tag = ""
         rows.append(
             f'<tr id="{html.escape(name, quote=True)}">'
             f'<td class="mono">{html.escape(name)} '
             f'<a class="fn" href="#{url(name)}">#</a>'
-            f"<br>{default_span(pairs[0].get('default'))}</td>"
+            f"<br>{default_span(pairs[0].get('default'))}{alias_tag}</td>"
             f"<td>{'<br>'.join(chips)}</td></tr>"
         )
     # unknown_to_inventory names are never inverted-index keys; the
@@ -3050,8 +3118,8 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
         "set it to what: the switch -&gt; runs direction of the join, rendered "
         "read-only from <span class=\"mono\">out/switchsets.json</span> "
         '(schema <span class="mono">' + html.escape(switchsets["schema"])
-        + ").  One ledger over every cataloged run: whichever groups this "
-        "build carries (your folders and the public example runs alike "
+        + "</span>).  One ledger over every cataloged run: whichever groups "
+        "this build carries (your folders and the public example runs alike "
         "), all of their switches sit in the one table below.</p>"
     )
     toolbar = (
@@ -3073,23 +3141,48 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
     # artifact carries the additive keys (synthetic minimal fixtures
     # predate them; the shipped artifact always has them).
     ds = counts.get("documented_switches")
-    unset_block = ([
-        "<h2>Set by none of the runs</h2>",
-        f'<p class="sub">The documented inventory carries '
-        f'{ds} switches; '
-        f'{counts["distinct_switches_set"]} appear above and the remaining '
-        f'{counts["documented_not_set"]} are set by none of the '
-        f'{counts["runs"]} cataloged runs: live documented options these '
-        "decks never turn on, not obsolete names.  Listed in inventory "
-        "order; the documentation face carries their citations:</p>",
-        f'<details class="unset"><summary>show the '
-        f'{counts["documented_not_set"]} names</summary>'
-        '<p class="unset-names">'
-        + '<span class="mono"> · </span>'.join(
-            f'<span class="mono">{html.escape(n)}</span>'
-            for n in switchsets.get("documented_not_set") or [])
-        + "</p></details>",
-    ]) if ds else []
+    if ds:
+        n_other = counts.get("indexed_outside_documented", 0)
+        n_via_alias = counts.get("documented_set_via_alias", 0)
+        n_indexed_live = counts["distinct_switches_set"] - n_other
+        via_names = switchsets.get("documented_set_via_alias") or []
+        indexed_clause = (
+            f'{n_indexed_live} appear directly above (plus {n_other} '
+            f'alias/prohibited/dynamic '
+            f'{"name" if n_other == 1 else "names"} = '
+            f'{counts["distinct_switches_set"]} indexed rows)'
+            if n_other else f'{counts["distinct_switches_set"]} appear above'
+        )
+        via_clause = ""
+        if n_via_alias:
+            names_html = ", ".join(
+                f'<span class="mono">{html.escape(n)}</span>'
+                for n in via_names
+            )
+            verb = "is" if n_via_alias == 1 else "are"
+            via_clause = (
+                f", {n_via_alias} {verb} set through a documented alias"
+                + (f" ({names_html})" if names_html else "")
+            )
+        unset_block = [
+            "<h2>Set by none of the runs</h2>",
+            f'<p class="sub">The documented inventory carries '
+            f'{ds} concrete switches; '
+            f'{indexed_clause}{via_clause}, and the remaining '
+            f'{counts["documented_not_set"]} are set by none of the '
+            f'{counts["runs"]} cataloged runs: live documented options these '
+            "decks never turn on, not obsolete names.  Listed in inventory "
+            "order; the documentation face carries their citations:</p>",
+            f'<details class="unset"><summary>show the '
+            f'{counts["documented_not_set"]} names</summary>'
+            '<p class="unset-names">'
+            + '<span class="mono"> · </span>'.join(
+                f'<span class="mono">{html.escape(n)}</span>'
+                for n in switchsets.get("documented_not_set") or [])
+            + "</p></details>",
+        ]
+    else:
+        unset_block = []
     # the rail sub-menu anchors — section[id] targets, so the
     # scroll offset clears the sticky topbar on jump-in
     unset_html = ('<section id="unset">\n' + "\n".join(unset_block)

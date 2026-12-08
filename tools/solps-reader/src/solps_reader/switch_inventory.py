@@ -29,9 +29,17 @@ stores via ``ipsetc``:
 * prohibited  : utility/b2mod_ipmain.F, subroutine ``ipprhp``.  B2.5
   aborts via ``xerrab`` when any switch listed in ``ipprhp`` is set
   in ``b2mn.dat``; each case carries its obsolete/replacement message.
+* aliases     : accepted alternate spellings / legacy names documented
+  in ``b2input.xml`` descriptions (``'<alias>' is an alias for this
+  switch`` and ``<alias> is an alias for <canonical>``).  Each alias
+  inherits its canonical switch's documented default/type/description
+  and records ``alias_of``.  In B2.5 Fortran, all seven aliases sit
+  behind ``if (v.eq.<default>) call ipget*(alias, v)``: a non-default
+  canonical wins, while a canonical absent or at its default lets the
+  alias take effect.
 
-Universe = union(census names, b2input.xml b2mn.dat names, ipprhp
-prohibited names), sorted.
+Universe = union(census names, b2input.xml b2mn.dat names, documented
+aliases, ipprhp prohibited names), sorted.
 The output is deterministic: sorted structures, a fixed JSON shape,
 no timestamps, no machine paths.  The same source tree always yields
 the same bytes.
@@ -47,11 +55,17 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
 SCHEMA = "askthedocs-switches/1"
+
+# Bump whenever extraction semantics change (wildcards, ipprhp, aliases,
+# READ_CALL) so every cached inventory and B2.5 reading-check count
+# record invalidates automatically without altering the JSON SCHEMA id.
+EXTRACTION_VERSION = 3
 
 # repo-relative anchors (SOLPS-ITER)
 B2_SRC = "modules/B2.5/src"
@@ -63,11 +77,44 @@ PARSER_CITE = "modules/B2.5/src/driver/b2mnds.F:235-242"
 # ipget[cir] call sites carrying a literal switch name.  Case-
 # insensitive (Fortran); measured 2026-09-24: 1,916 of 1,921 call
 # lines carry the quoted literal on the same line.  The other 5 are
-# the wrapper definitions themselves, which yield no literal.
-READ_CALL = re.compile(r"\bipget[cir]\s*\(\s*'([^']+)'", re.IGNORECASE)
+# the wrapper definitions themselves, which yield no literal.  The
+# negative lookahead rejects Fortran string-concatenation prefixes like
+# ``'b2tral_amfact_'//chns`` while keeping genuine trailing-underscore
+# switch names like ``'b2npmo_b2sifr_'``.
+READ_CALL = re.compile(
+    r"\bipget[cir]\s*\(\s*'([^']+)'(?!\s*//)", re.IGNORECASE)
 
 # extensions walked for the census (B2.5 fixed-form .F + .F90)
 FORTRAN_EXTS = frozenset({".F", ".F90"})
+
+_ALIAS_FOR_THIS = re.compile(
+    r"(?<![A-Za-z0-9_.-])(['\"`(]?)([A-Za-z0-9_]+)(['\"`)]?)"
+    r"\s+is\s+an\s+alias\s+for\s+this\s+switch\b",
+    re.IGNORECASE,
+)
+_ALIAS_FOR_NAMED = re.compile(
+    r"(?<![A-Za-z0-9_.-])(['\"`(]?)([A-Za-z0-9_]+)(['\"`)]?)"
+    r"\s+is\s+an\s+alias\s+for\s+"
+    r"(['\"`(]?)([A-Za-z0-9_.*]+)(['\"`)]?)",
+    re.IGNORECASE,
+)
+
+
+def _element_text(el: ET.Element | None) -> str:
+    """Return normalized text across *el* and any inline child tags."""
+    if el is None:
+        return ""
+    return " ".join(" ".join(el.itertext()).split())
+
+
+def _is_alias_token(token: str, opening: str, closing: str) -> bool:
+    """Accept an alias token only when explicitly quoted/backticked or
+    carrying a switch-like character (``_`` or digit), preventing prose
+    words like ``this``, ``it``, ``which``, or ``former`` from matching."""
+    if not token:
+        return False
+    quoted = opening in ("'", '"', "`") and closing == opening
+    return quoted or "_" in token or any(ch.isdigit() for ch in token)
 
 _SUB_IPPRHP_START = re.compile(r"^\s*subroutine\s+ipprhp\b", re.IGNORECASE)
 _SUB_IPPRHP_END = re.compile(
@@ -382,19 +429,101 @@ def documented_switchgroup_patterns(
     return out
 
 
+def documented_aliases(iter_repo: Path) -> dict[str, str]:
+    """Alias name -> canonical switch name parsed from ``b2input.xml``
+    descriptions in module ``b2mn.dat`` (names lowercased like ipsetc).
+
+    Recognizes the two prose conventions B2.5 uses in ``b2input.xml``:
+      1. ``'<alias>' is an alias for this switch.`` inside a ``<switch>``
+         description (e.g. ``eirene_ionizing_core`` -> ``eirene_ionising_core``),
+      2. ``<alias> is an alias for <canonical>`` inside a ``<switch>`` or
+         ``<switchgroup>`` description (e.g. ``b2news_facExB_tanh_a`` ->
+         ``b2news_fac_ExB_tanh_a``).
+
+    Only aliases whose canonical target exists as an explicit ``<switch>``
+    in ``b2input.xml`` (and that do not themselves shadow an explicit
+    ``<switch>`` entry) are returned.  Returns an empty dict when
+    ``b2input.xml`` is absent.
+    """
+    if not (iter_repo / B2INPUT).is_file():
+        return {}
+    module = _load_b2mn_module(iter_repo)
+    explicit = {
+        (sw.findtext("name") or "").strip().lower()
+        for sw in module.findall(".//switch")
+    }
+    explicit.discard("")
+    out: dict[str, str] = {}
+
+    def _record(alias: str, target: str) -> None:
+        if not alias or alias == target or alias in explicit:
+            return
+        prev = out.get(alias)
+        if prev is not None:
+            if prev != target:
+                warnings.warn(
+                    f"b2input.xml: alias {alias!r} targets both {prev!r} "
+                    f"and {target!r}; keeping {prev!r}",
+                    stacklevel=3,
+                )
+            return
+        out[alias] = target
+
+    def _resolve_target(raw: str) -> str | None:
+        cand = raw.strip().lower()
+        if cand != "this" and cand in explicit:
+            return cand
+        stripped = cand.rstrip(".")
+        if stripped != "this" and stripped in explicit:
+            return stripped
+        return None
+
+    for sw in module.findall(".//switch"):
+        target = (sw.findtext("name") or "").strip().lower()
+        if not target:
+            continue
+        desc = _element_text(sw.find("description"))
+        if not desc:
+            continue
+        for m in _ALIAS_FOR_THIS.finditer(desc):
+            if _is_alias_token(m.group(2), m.group(1), m.group(3)):
+                _record(m.group(2).strip().lower(), target)
+        for m in _ALIAS_FOR_NAMED.finditer(desc):
+            if not _is_alias_token(m.group(2), m.group(1), m.group(3)):
+                continue
+            tgt = _resolve_target(m.group(5))
+            if tgt is not None:
+                _record(m.group(2).strip().lower(), tgt)
+    for sg in module.findall(".//switchgroup"):
+        desc = _element_text(sg.find("description"))
+        if not desc:
+            continue
+        for m in _ALIAS_FOR_NAMED.finditer(desc):
+            if not _is_alias_token(m.group(2), m.group(1), m.group(3)):
+                continue
+            tgt = _resolve_target(m.group(5))
+            if tgt is not None:
+                _record(m.group(2).strip().lower(), tgt)
+    return out
+
+
 def inventory(iter_repo: Path, progress=None) -> dict[str, Any]:
     """The switches.json payload: full b2mn.dat switch inventory.
 
     *progress*, when given, is a display object: it learns the entry
-    total once the universe is known (census + defaults + prohibited
-    union), then ticks once per switch entry assembled.
+    total once the universe is known (census + defaults + aliases +
+    prohibited union), then ticks once per switch entry assembled.
     """
     reads = census_reads(iter_repo)
     docs = documented_defaults(iter_repo)
     group_pats = documented_switchgroup_patterns(iter_repo)
+    aliases = documented_aliases(iter_repo)
+    aliases_of: dict[str, list[str]] = {}
+    for alias, target in sorted(aliases.items()):
+        aliases_of.setdefault(target, []).append(alias)
     prohib = prohibited_switches(iter_repo)
     switch_pats = {k: v for k, v in docs.items() if is_wildcard_pattern(k)}
-    names = sorted(set(reads) | set(docs) | set(prohib))
+    names = sorted(set(reads) | set(docs) | set(aliases) | set(prohib))
     if progress is not None:
         progress.set_total(len(names))
     switches: list[dict[str, Any]] = []
@@ -402,8 +531,12 @@ def inventory(iter_repo: Path, progress=None) -> dict[str, Any]:
         if progress is not None:
             progress.tick()
         doc = docs.get(name)
+        alias_target: str | None = None
         matched_pattern: str | None = None
-        if doc is None and not is_wildcard_pattern(name):
+        if doc is None and name in aliases:
+            alias_target = aliases[name]
+            doc = docs[alias_target]
+        elif doc is None and not is_wildcard_pattern(name):
             hit = match_wildcard(name, switch_pats)
             if hit is None and name in reads:
                 hit = match_wildcard(name, group_pats)
@@ -418,6 +551,10 @@ def inventory(iter_repo: Path, progress=None) -> dict[str, Any]:
             "documented": doc is not None,
             "reads": reads.get(name, []),
         }
+        if alias_target is not None:
+            entry["alias_of"] = alias_target
+        if name in aliases_of:
+            entry["aliases"] = aliases_of[name]
         if matched_pattern is not None:
             entry["matched_pattern"] = matched_pattern
         if p is not None:

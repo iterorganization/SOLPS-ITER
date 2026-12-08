@@ -77,8 +77,10 @@ class Chunk:
     text: str
 
 
-def make_chunk_id(source: str, page: int | None, para_index: int) -> str:
-    """Stable chunk ID: sha1(source \x1f page \x1f para-index)."""
+def make_chunk_id(
+    source: str, page: int | None, para_index: int | str
+) -> str:
+    """Stable chunk ID: sha1(source \x1f page \x1f key)."""
     key = "\x1f".join((source, "" if page is None else str(page), str(para_index)))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()
 

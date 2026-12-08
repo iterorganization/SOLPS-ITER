@@ -22,6 +22,7 @@ from askthedocs.switch_inventory import (  # noqa: F401  (re-exports)
     PARSER_CITE,
     SCHEMA,
     census_reads,
+    documented_aliases,
     documented_defaults,
     documented_switchgroup_patterns,
     inventory,
@@ -50,6 +51,16 @@ def chunk_text(entry: dict[str, Any]) -> str:
         lines.append(f"status: obsolete/prohibited ({loc}, ipprhp): {msg}")
     default = entry.get("default")
     lines.append(f"default: {default if default is not None else '(not documented)'}")
+    if entry.get("alias_of"):
+        lines.append(
+            f"alias of: {entry['alias_of']} "
+            "(canonical wins when non-default; B2.5 reads this alias when "
+            "canonical is absent or at its default)")
+    if entry.get("aliases"):
+        lines.append(
+            f"aliases: {', '.join(entry['aliases'])} "
+            "(canonical wins when non-default; B2.5 reads an alias when "
+            "canonical is absent or at its default)")
     if entry.get("matched_pattern"):
         lines.append(f"documented via wildcard pattern: {entry['matched_pattern']}")
     if entry.get("type"):
@@ -64,11 +75,16 @@ def chunk_text(entry: dict[str, Any]) -> str:
 
 
 def chunks(inv: dict[str, Any]) -> list[store.Chunk]:
-    """One chunk per switch, sorted by name (fixed insert order)."""
+    """One chunk per switch, sorted by name (fixed insert order).
+
+    Chunk IDs are keyed on the switch name (not list position), so
+    adding or removing a switch in a future B2.5 commit never shifts
+    the chunk IDs of unrelated switches.
+    """
     out: list[store.Chunk] = []
-    for index, entry in enumerate(inv["switches"]):
+    for entry in inv["switches"]:
         out.append(store.Chunk(
-            chunk_id=store.make_chunk_id(SOURCE, None, index),
+            chunk_id=store.make_chunk_id(SOURCE, None, entry["switch"]),
             source=SOURCE,
             cluster=CLUSTER,
             section=entry["switch"],

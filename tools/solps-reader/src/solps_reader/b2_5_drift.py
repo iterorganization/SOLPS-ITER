@@ -151,7 +151,8 @@ def in_kinds(paths: list[str]) -> str:
 
 def _ref_cache_path(cache_dir: Path, commit: str) -> Path:
     key = hashlib.sha256(
-        f"{commit}\n{switch_inventory.SCHEMA}".encode("utf-8")
+        f"{commit}\n{switch_inventory.SCHEMA}\n"
+        f"{switch_inventory.EXTRACTION_VERSION}".encode("utf-8")
     ).hexdigest()[:16]
     return Path(cache_dir) / f"b2_5_ref_{key}.json"
 
@@ -165,6 +166,8 @@ def _read_cached_counts(cache_dir: Path, commit: str) -> dict | None:
     if (isinstance(rec, dict)
             and rec.get("commit") == commit
             and rec.get("twin_schema") == switch_inventory.SCHEMA
+            and rec.get("extraction_version")
+            == switch_inventory.EXTRACTION_VERSION
             and isinstance(rec.get("counts"), dict)
             and all(k in rec["counts"]
                     for k in ("switches", "documented", "read_sites"))):
@@ -179,6 +182,7 @@ def _write_cached_counts(cache_dir: Path, commit: str, counts: dict) -> None:
     payload = json.dumps({
         "commit": commit,
         "twin_schema": switch_inventory.SCHEMA,
+        "extraction_version": switch_inventory.EXTRACTION_VERSION,
         "counts": counts,
     }, indent=1) + "\n"
     try:
@@ -198,7 +202,8 @@ def readings_at(iter_path: Path, commit: str, *,
     *iter_path*, through a second checkout in a temporary folder.  None
     when the commit is not on the machine or cannot be read (the network
     is never asked).  When *cache_dir* is given, counts are cached there
-    keyed by (*commit*, ``switch_inventory.SCHEMA``)."""
+    keyed by (*commit*, ``switch_inventory.SCHEMA``,
+    ``switch_inventory.EXTRACTION_VERSION``)."""
     if cache_dir is not None:
         cached = _read_cached_counts(cache_dir, commit)
         if cached is not None:

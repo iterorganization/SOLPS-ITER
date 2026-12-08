@@ -92,8 +92,29 @@ def _merge_manifests(parts: list[dict], repos: dict[str, Path]) -> dict:
 
 def _freshness_block(db_path: Path, report: floor.FloorReport) -> int:
     """The idempotent second run: verdict, never a silent rebuild."""
-    recorded = state.read_from_db(db_path)
+    import json
+
     print(f"index already present: {_display(db_path)}")
+    summary_path = db_path.parent / locate.SUMMARY_NAME
+    if summary_path.is_file():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"  unreadable build manifest {summary_path.name}: {exc}")
+            print("an existing index is never rebuilt silently; "
+                  "to rebuild: askthedocs setup --force")
+            _install_notice(report, db_path.parent)
+            return 0
+        schema = summary.get("schema") if isinstance(summary, dict) else None
+        if schema != locate.BUILD_SCHEMA:
+            print(f"  wrong or stale index artifact: manifest schema is "
+                  f"{schema!r}, this askthedocs reads "
+                  f"{locate.BUILD_SCHEMA!r}")
+            print("an existing index is never rebuilt silently; "
+                  "to rebuild: askthedocs setup --force")
+            _install_notice(report, db_path.parent)
+            return 0
+    recorded = state.read_from_db(db_path)
     if recorded is None:
         print("  it carries no build manifest (older or foreign "
               "artifact); rebuild it with `askthedocs setup --force`")
@@ -508,6 +529,7 @@ def _index_build(repos: dict[str, Path], *, bar: Progress,
         src_totals[cat] = src_totals.get(cat, 0) + 1
     switch_entries = len(set(switches.census_reads(iter_repo))
                          | set(switches.documented_defaults(iter_repo))
+                         | set(switches.documented_aliases(iter_repo))
                          | set(switches.prohibited_switches(iter_repo)))
     bar.set_pending(_pending_entries(doc_counts, src_totals,
                                      switch_entries))

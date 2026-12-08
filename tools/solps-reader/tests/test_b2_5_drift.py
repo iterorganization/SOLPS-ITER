@@ -394,6 +394,12 @@ def test_readings_at_caches_by_ref_and_schema(
     assert third == first
     assert len(pin_calls) == 2
 
+    # Extraction version bump also invalidates the cache
+    monkeypatch.setattr(switch_inventory, "EXTRACTION_VERSION", 99)
+    fourth = b2_5_drift.readings_at(checkout, c["c1"], cache_dir=cache)
+    assert fourth == first
+    assert len(pin_calls) == 3
+
 
 def test_renamed_name_tag_inside_switch_is_named(
         checkout_factory, tmp_path: Path, monkeypatch) -> None:

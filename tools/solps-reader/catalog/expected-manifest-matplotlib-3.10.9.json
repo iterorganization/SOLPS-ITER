@@ -683,13 +683,13 @@
   ],
   [
    "site/example-runs/AUG_28903_D+N_drifts/variant042_eirene_drift_Npuff_2e18_alb0.81_test_transport/index.html",
-   117470,
-   "a66b40b2f23f8b94a0cd39f0cdd746bff4577093142c30f86b627205a57e9e63"
+   116473,
+   "542ce6904af03a001dc78aeef351aed4d1962fc9f0f1c133471446064991434c"
   ],
   [
    "site/example-runs/AUG_28903_D+N_drifts/variant101_mesh_10.04.2019_3.0.6_11pt_anti_YCUR_from_flat/index.html",
-   116176,
-   "28ab761d55d67869320086e1ae814c57294c11b8334641461cd250f39b275c7a"
+   115061,
+   "893e80006612bd0e71dda3a03f99e19af6b5721ec0236c8ac54b53115b872c8c"
   ],
   [
    "site/example-runs/ITER_2171_D+He+Be+Ne/index.html",
@@ -698,8 +698,8 @@
   ],
   [
    "site/example-runs/ITER_2171_D+He+Be+Ne/run/index.html",
-   101797,
-   "975c8b8d28ceb0e7747f7d517a9c356f0a0e251db40e2998fd2b2ece779a2fe3"
+   101890,
+   "2fe5820319b12e8f4bdb5e869f4a46bd368938cd592122717d17163577bcab9b"
   ],
   [
    "site/example-runs/ITER_2171_D+He+Be+Ne/run/wall_loads.png",
@@ -708,8 +708,8 @@
   ],
   [
    "site/example-runs/ITER_2171_D+He+Be+Ne/standalone/index.html",
-   98061,
-   "864a5cda7ed7a6b3e3582e38f99a6219fb36544a4a3d959fb4000ef374755e49"
+   98154,
+   "a9975b3b2e6947fe76b3c15505fbd3276cb8511f47570b9c23aa34743463dd9c"
   ],
   [
    "site/example-runs/ITER_2275_Donly_20MW/index.html",
@@ -718,8 +718,8 @@
   ],
   [
    "site/example-runs/ITER_2275_Donly_20MW/run_restart/index.html",
-   100946,
-   "9c9fef98c9c37475f9de9c79aece751f79500a8734901c7ac1a70500959293dc"
+   101039,
+   "4f6118f137859ccb512f669d9832f012257277c70a5b4ed6136eb2f3ea2564e6"
   ],
   [
    "site/example-runs/ITER_2275_Donly_20MW/run_restart/wall_loads.png",
@@ -733,18 +733,18 @@
   ],
   [
    "site/example-runs/ITER_2588_drifts/ramping_drifts/index.html",
-   113944,
-   "350bf71b48613469ab3dd03037ff1c181bd21436bcca86423581afd1de4c020a"
+   112880,
+   "a0d9750b8b69bcd42be24caaa29ebfa8e22e942296808deefda6620784fe9bf6"
   ],
   [
    "site/example-runs/ITER_2588_drifts/run_fac_vis_only/index.html",
-   113691,
-   "3c88f9952c3bcd37c9c6074d2d95ce783ba41a3681d14135aad961aa718c1db2"
+   112627,
+   "58e96247cd3cf7e6ffa0eba6c523988b94ea751f56fabf591fcd6274968f7e59"
   ],
   [
    "site/example-runs/ITER_2588_drifts/run_with_drifts/index.html",
-   114275,
-   "72dc8babc1c4dcfeb752ce6d64b960f095d55556bfe214f94d712318a740d293"
+   113211,
+   "49e84483cf35923c7fd7d17a28b84c76626cb037286608bc9146c10685ebef7d"
   ],
   [
    "site/example-runs/MAST_U_SFminus_Donly/index.html",
@@ -753,8 +753,8 @@
   ],
   [
    "site/example-runs/MAST_U_SFminus_Donly/ref/index.html",
-   101544,
-   "104251149b5f06abdb97b7adf4cad8394c594c72227fa42935c6274e25da3b63"
+   101637,
+   "1ff920c90e68f89888854ab454b4d8a73563755c01cec71278f24ca5510c7c37"
   ],
   [
    "site/example-runs/index.html",
@@ -828,18 +828,18 @@
   ],
   [
    "site/index.html",
-   89151,
-   "2c6ed9d756d116945156dd246137e5bcbf1fa9475ac90ac271aaf519b50633d4"
+   89235,
+   "188a82ac2a4efae3fafe94bfd7a1a05eb26204c7087e20f3c85560043fa681db"
   ],
   [
    "site/switches/index.html",
-   358832,
-   "11c7bc01a1d05ed14e271f937d36cde3cc1c0efa28574fa5ecddb301e97747dc"
+   355960,
+   "bd920386f5991f18253827758e160e37d447faac56ae35ca8855b735baa0007b"
   ],
   [
    "switchsets.json",
-   242489,
-   "d7fb1d26df6c7c761a6cf334d3bb8ffad5bc50039525253cbde255c820d28d7d"
+   243159,
+   "838642dc0ed3ea47308f2d4ed9fdf1835cb83d014ead617bab778308ba5ad844"
   ]
  ],
  "pictures": "by their pixels: the size of the decoded RGBA data and its sha256",

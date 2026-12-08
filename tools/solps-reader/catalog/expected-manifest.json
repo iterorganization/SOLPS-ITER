@@ -683,13 +683,13 @@
   ],
   [
    "site/example-runs/AUG_28903_D+N_drifts/variant042_eirene_drift_Npuff_2e18_alb0.81_test_transport/index.html",
-   116590,
-   "12342bbc129dbbe4638af94dad47abc5849ef7a984cd9e7605d28fea471fdeac"
+   116473,
+   "542ce6904af03a001dc78aeef351aed4d1962fc9f0f1c133471446064991434c"
   ],
   [
    "site/example-runs/AUG_28903_D+N_drifts/variant101_mesh_10.04.2019_3.0.6_11pt_anti_YCUR_from_flat/index.html",
-   115178,
-   "ab26de9a8b3cb9e0dc165b256aa132471c97661a83e20bc803d474a2ae3eba3d"
+   115061,
+   "893e80006612bd0e71dda3a03f99e19af6b5721ec0236c8ac54b53115b872c8c"
   ],
   [
    "site/example-runs/ITER_2171_D+He+Be+Ne/index.html",
@@ -828,18 +828,18 @@
   ],
   [
    "site/index.html",
-   89237,
-   "20f1a22a798dec96c211a7ba3061c43f0fdb907a5408516aff0607d24a9e4557"
+   89235,
+   "d0047e940282579bb062f49c447e6f9f3a6858ebb2fb32104d3365f7b36b285f"
   ],
   [
    "site/switches/index.html",
-   357126,
-   "a4a33c0924ccb3f4410f67d5706b34657f05749ac3dc32665b9bd613c0a60d7a"
+   355960,
+   "bd920386f5991f18253827758e160e37d447faac56ae35ca8855b735baa0007b"
   ],
   [
    "switchsets.json",
-   243099,
-   "9c4761964ec149f9499b471eddc0d4239c240e73590d30a8d58872c8f936d7d4"
+   243159,
+   "838642dc0ed3ea47308f2d4ed9fdf1835cb83d014ead617bab778308ba5ad844"
   ]
  ],
  "pictures": "by their pixels: the size of the decoded RGBA data and its sha256",

@@ -23,7 +23,7 @@ from typing import Any
 
 from askthedocs import corpus, extract, state, store, verdicts
 
-SCHEMA = "askthedocs-build/1"
+SCHEMA = "askthedocs-build/2"
 
 #.tex sources that are NOT documentation and are never extracted,
 # listed by name in the summary (never silently dropped).  Measured

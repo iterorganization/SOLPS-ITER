@@ -993,6 +993,22 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
                 (prohibited.get("switches") or {}).items()))
         out.append(f"obsolete/prohibited in this deck (B2.5 ipprhp): "
                    f"{prohibited['count']}: {pr_lines}")
+    shadowed = entry.get("alias_shadowed") or {}
+    if shadowed.get("count"):
+        sh_lines = "; ".join(
+            f"{a} (ignored; {c} wins)"
+            for a, c in sorted((shadowed.get("switches") or {}).items()))
+        out.append(
+            f"overridden aliases in this deck (canonical set to non-default): "
+            f"{shadowed['count']}: {sh_lines}")
+    over_def = entry.get("alias_overriding_default") or {}
+    if over_def.get("count"):
+        od_lines = "; ".join(
+            f"{c} (at default; B2.5 reads alias {a})"
+            for c, a in sorted((over_def.get("switches") or {}).items()))
+        out.append(
+            f"canonical switches overridden by alias (canonical at default): "
+            f"{over_def['count']}: {od_lines}")
     out += [
         "",
         f"{'switch':<34} {'value':<12} {'from':<5} {'vs_default':<23} documented",
@@ -1005,6 +1021,11 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
             documented = "prohibited"
         elif key in undocumented:
             documented = "no"
+        elif e.get("alias_of"):
+            suffix = "; ignored" if e.get("shadowed_by") else ""
+            documented = f"yes (alias of {e['alias_of']}{suffix})"
+        elif e.get("overridden_by_alias"):
+            documented = f"yes (at default; alias {e['overridden_by_alias']} wins)"
         else:
             documented = "yes"
         out.append(
@@ -1086,6 +1107,15 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
         f"({inv['counts']['documented']} documented) md5 {inv['md5']}"
     )
 
+    def _alias_hits(canonical: str) -> dict[str, list[tuple[str, str, bool]]]:
+        hits: dict[str, list[tuple[str, str, bool]]] = {}
+        for rn in sorted(table):
+            for sw_name, sw_e in table[rn]["switches"].items():
+                if sw_e.get("alias_of") == canonical:
+                    hits.setdefault(sw_name, []).append(
+                        (rn, sw_e["value"], bool(sw_e.get("shadowed_by"))))
+        return hits
+
     unknown = [n for n in names if not setting[n]]
     if unknown:
         # a name no run sets but some runs COMMENT OUT (the quoted name
@@ -1122,6 +1152,12 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
                     f"note: {n}: commented out in {len(hits)} "
                     "run(s) (kept in the deck file, not used by the "
                     "run): " + ", ".join(hits))
+            for alias_name, entries in sorted(_alias_hits(n).items()):
+                desc = ", ".join(
+                    f"{rn} = {val}" for rn, val, _sh in entries)
+                lines.append(
+                    f"note: {n}: alias {alias_name} is set in "
+                    f"{len(entries)} run(s): {desc}")
         lines.append(orientation)
         return "\n".join(lines)
 
@@ -1150,6 +1186,41 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
         )
         if msg:
             out += ["", f"note: {n} is obsolete/prohibited (B2.5 ipprhp): {msg}"]
+        alias_of = next(
+            (table[r]["switches"][n].get("alias_of")
+             for r in sorted(common)
+             if table[r]["switches"][n].get("alias_of")),
+            None,
+        )
+        if alias_of:
+            out += ["",
+                    f"note: {n} is an alias of {alias_of} (canonical wins "
+                    "when non-default; B2.5 reads the alias when canonical "
+                    "is absent or at its default)"]
+            sh_runs = [r for r in sorted(common)
+                       if table[r]["switches"][n].get("shadowed_by")]
+            if sh_runs:
+                out += ["",
+                        f"note: {n} is ignored (overridden by non-default "
+                        f"{alias_of}) in {len(sh_runs)} run(s): "
+                        f"{', '.join(sh_runs)}"]
+        over_runs = [
+            f"{r} (alias {table[r]['switches'][n]['overridden_by_alias']})"
+            for r in sorted(common)
+            if table[r]["switches"][n].get("overridden_by_alias")
+        ]
+        if over_runs:
+            out += ["",
+                    f"note: {n} is at its default and overridden by an alias "
+                    f"in {len(over_runs)} run(s): {', '.join(over_runs)}"]
+        scope = "catalog run(s)" if len(names) > 1 else "run(s)"
+        for alias_name, entries in sorted(_alias_hits(n).items()):
+            desc = ", ".join(
+                f"{rn} = {val}" + (" (ignored)" if sh else "")
+                for rn, val, sh in entries)
+            out += ["",
+                    f"note: {n}: alias {alias_name} is also set in "
+                    f"{len(entries)} {scope}: {desc}"]
     for n in names:
         if n not in idx:
             out += ["",

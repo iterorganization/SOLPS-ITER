@@ -766,7 +766,7 @@ archive-runs/ITER_2275_Donly_20MW/run_restart vs current/ITER_2275_Donly_20MW/ru
   3 family diff decks 
   wall gate: 5 no-wall-data, 4 pass, 1 unreadable, 1 unsupported
 ...
-switchsets -> /tmp/catalog-capture/.local/share/solps_reader/catalog/out/switchsets.json: 11 runs, 767 switch entries (309 same / 364 differs / 92 no-default / 2 unknown_to_inventory), 2 commented out, 167 distinct indexed switches
+switchsets -> /tmp/catalog-capture/.local/share/solps_reader/catalog/out/switchsets.json: 11 runs, 767 switch entries (326 same / 439 differs / 0 no-default / 0 obsolete/prohibited / 2 unknown_to_inventory), 2 commented out, 167 distinct indexed switches
 catalog site /tmp/catalog-capture/.local/share/solps_reader/catalog/out/site: index + 3 group pages + 7 family pages + 11 run pages (4 with wall figures + 7 with wall notes, 11 with sparkline strips, 3 comparison pages + 2 recorded-pair pages) + switch index (167 switches)
 catalog site: /tmp/catalog-capture/.local/share/solps_reader/catalog/out/site/index.html
 written to the per-user share (/tmp/catalog-capture/.local/share/solps_reader/catalog/out)
@@ -780,7 +780,7 @@ $ .venv/bin/solps-reader catalog build
 ...
 note: modules/B2.5 of this clone stands 2 commits behind the one this reader was verified with (expected-manifest.json names 86a92498, this clone f22b3837)
   files that changed: 2 files: b2input.xml, 1 Fortran file
-  what the reader reads: 900 switches there, 890 here (658 and 624 with a documented default); 1,908 read sites there, 1,908 here
+  what the reader reads: 905 switches there, 895 here (761 and 631 with a documented default); 1,906 read sites there, 1,906 here
 ...
 ```
 
@@ -840,7 +840,7 @@ $ cd tools/solps-reader && ../../.venv/bin/python -m pytest tests -q
 ........................................................................ [ 70%]
 ........................................................................ [ 93%]
 ...................                                                      [100%]
-307 passed in 1977.64s (0:32:57)
+317 passed in 246.98s (0:04:06)
 ```
 ---
 ```bash

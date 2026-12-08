@@ -63,15 +63,23 @@ All rules, cited one by one:
   + the run's parse_skips record in the artifact); a deck with no
   `*endphy` at all (a pure switch-list file of an older version) is a
   per-run named absence, the deck-less precedent, never a fatal error.
-- vs_default ladder: strip both sides (inventory defaults carry their
-  b2input.xml quoting — unquoted first); if BOTH sides parse as Fortran
-  reals (`D`/`d` -> `E`; the solver's re-read is e32.0, ipgetr.F:22) ->
-  numeric equality; else exact string equality.  Enum:
+- vs_default ladder: obsolete/prohibited (listed in B2.5's ipprhp
+  routine, rejected at startup via xerrab) takes top precedence;
+  otherwise strip both sides (inventory defaults carry their b2input.xml
+  quoting — unquoted first, matching exact switch names, documented
+  aliases, then '*' / '.' wildcard patterns); if BOTH sides parse as
+  Fortran reals (``D``/``d`` -> ``E``; the solver's re-read is e32.0,
+  ipgetr.F:22) -> numeric equality; else exact string equality.  Enum:
   same | differs | no_default_in_inventory (in the inventory
   but documented:false, default null — known read, no default recorded;
-  distinct from unknown_to_inventory, census) |
-  unknown_to_inventory (absent from the inventory — honest version
-  drift, listed verbatim, never dropped).
+  distinct from unknown_to_inventory, census) | obsolete/prohibited
+  (listed in ipprhp) | unknown_to_inventory (absent from the inventory —
+  honest version drift, listed verbatim, never dropped).  When both an
+  alias and its canonical switch appear in the same deck, precedence
+  follows B2.5's ``if (v.eq.<default>) call ipget*(alias, v)`` guard:
+  a non-default canonical wins (alias tagged ``shadowed_by``), while a
+  canonical at its documented default still lets a non-default alias
+  take effect (canonical tagged ``overridden_by_alias``).
 
 The switch inventory is BUILT here, never read from a sibling: the
 byte-identical twin module both packages ship
@@ -137,7 +145,7 @@ INVENTORY_NAME = "inventory"
 #: freshness version of the fingerprint record itself; bump when the
 #: fingerprint's inputs change meaningfully (the twin's SCHEMA rides
 #: the record too, so an extraction change already invalidates)
-FP_SCHEMA = "catalog-switch-fingerprint/2"
+FP_SCHEMA = "catalog-switch-fingerprint/3"
 
 
 def inventory_dir(sources_file: Path | None = None) -> Path:
@@ -154,7 +162,8 @@ def fingerprint_sources(iter_repo: Path) -> str:
     A touched, added, or deleted source moves it; two untouched
     copies of one tree agree."""
     h = hashlib.sha256(
-        f"{FP_SCHEMA}\n{switch_inventory.SCHEMA}\n".encode("utf-8"))
+        f"{FP_SCHEMA}\n{switch_inventory.SCHEMA}\n"
+        f"{switch_inventory.EXTRACTION_VERSION}\n".encode("utf-8"))
     files = [iter_repo / rel for rel in (switch_inventory.B2INPUT,
                                          switch_inventory.ENTITIES)]
     files = [p for p in files if p.is_file()]
@@ -366,8 +375,14 @@ RULES = {
         "modules/B2.5/src/utility/b2mod_ipmain.F, rejected at startup via "
         "xerrab) takes precedence over all other rungs; otherwise strip "
         "both sides (inventory defaults unquoted from their b2input.xml "
-        "form, matching exact switch names first and '*' / '.' wildcard "
-        "patterns second); both sides Fortran reals (D/d->E, e32.0 "
+        "form, matching exact switch names first, documented aliases "
+        "second, and '*' / '.' wildcard patterns third; when both an "
+        "alias and its canonical switch are set in the same deck, B2.5 "
+        "reads the alias behind if (v.eq.<default>): a non-default "
+        "canonical wins and tags the alias shadowed_by, whereas a "
+        "canonical left at its documented default still lets a "
+        "non-default alias take effect and tags the canonical "
+        "overridden_by_alias); both sides Fortran reals (D/d->E, e32.0 "
         "ipgetr.F:22) -> numeric equality; else exact string equality"
    ),
     "commented_out": (
@@ -616,9 +631,20 @@ def build(groups: list[dict] | None = None,
         unknown_names: list[str] = []
         doc_false_names: list[str] = []
         prohibited_map: dict[str, str] = {}
-        for key, value in switches.items():
-            row = switch_inventory.lookup_switch(key, by_name, wildcards)
-            vs = classify(value, row)
+        alias_shadowed: dict[str, str] = {}
+        alias_overriding_default: dict[str, str] = {}
+        resolved_rows = {
+            key: switch_inventory.lookup_switch(key, by_name, wildcards)
+            for key in switches
+        }
+        vs_by_key = {
+            key: classify(value, resolved_rows[key])
+            for key, value in switches.items()
+        }
+        for key in sorted(switches):
+            value = switches[key]
+            row = resolved_rows[key]
+            vs = vs_by_key[key]
             item: dict = {
                 "value": value,
                 "source_file": source,
@@ -628,6 +654,16 @@ def build(groups: list[dict] | None = None,
                 # additive: the inventory default VERBATIM (null
                 # stays null); unknown names carry no default key.
                 item["default"] = row["default"]
+                if row.get("alias_of"):
+                    canonical = row["alias_of"]
+                    item["alias_of"] = canonical
+                    if canonical in switches and vs != "obsolete/prohibited":
+                        canon_vs = vs_by_key[canonical]
+                        if canon_vs == "differs":
+                            item["shadowed_by"] = canonical
+                            alias_shadowed[key] = canonical
+                        elif canon_vs == "same" and vs == "differs":
+                            alias_overriding_default.setdefault(canonical, key)
                 if row["switch"] != key:
                     item["matched_pattern"] = row["switch"]
                 elif row.get("matched_pattern"):
@@ -642,6 +678,8 @@ def build(groups: list[dict] | None = None,
             else:
                 unknown_names.append(key)
             sw_entries[key] = item
+        for canonical, alias in alias_overriding_default.items():
+            sw_entries[canonical]["overridden_by_alias"] = alias
         runs_block[name] = {
             "switch_count": len(switches),
             # additive, only when the scan skipped lines: the durable
@@ -660,6 +698,19 @@ def build(groups: list[dict] | None = None,
                     "count": len(prohibited_map),
                     "switches": dict(sorted(prohibited_map.items()))}}
                if prohibited_map else {}),
+            # additive, only when a deck sets both an alias and a
+            # non-default canonical switch (canonical wins; alias ignored)
+            **({"alias_shadowed": {
+                    "count": len(alias_shadowed),
+                    "switches": dict(sorted(alias_shadowed.items()))}}
+               if alias_shadowed else {}),
+            # additive, only when a deck sets a canonical at its
+            # documented default together with a non-default alias
+            # (B2.5 tests if (v.eq.<default>) and reads the alias)
+            **({"alias_overriding_default": {
+                    "count": len(alias_overriding_default),
+                    "switches": dict(sorted(alias_overriding_default.items()))}}
+               if alias_overriding_default else {}),
             # additive, only when the deck comments switches out: the
             # verbatim record behind every exclusion (the parity rule
             # solver echo = active + commented out reads THIS group)
@@ -733,9 +784,15 @@ def build(groups: list[dict] | None = None,
         for key, entry in runs_block[name]["switches"].items():
             if entry["vs_default"] == "unknown_to_inventory":
                 continue
-            inverted.setdefault(key, []).append(
-                {"run": name, "value": entry["value"],
-                 "default": entry["default"]})
+            pair: dict = {"run": name, "value": entry["value"],
+                          "default": entry["default"]}
+            if entry.get("alias_of"):
+                pair["alias_of"] = entry["alias_of"]
+            if entry.get("shadowed_by"):
+                pair["shadowed_by"] = entry["shadowed_by"]
+            if entry.get("overridden_by_alias"):
+                pair["overridden_by_alias"] = entry["overridden_by_alias"]
+            inverted.setdefault(key, []).append(pair)
 
     # join census over the indexed switches (the same ^See
     # description prose form styles by — measured, not assumed).
@@ -756,14 +813,37 @@ def build(groups: list[dict] | None = None,
     counts = Counter(e["vs_default"]
                      for rb in runs_block.values()
                      for e in rb["switches"].values())
-    # documented-but-unset — live inventory names no cataloged run
-    # sets (prohibited switches belong to their own category, never
-    # presented as live options to turn on).  Additive keys, display
-    # only: the switch page's collapsed block renders them; they are
-    # never index keys, never classified.  Inventory order.
-    live_switches = [s["switch"] for s in inv["switches"]
-                     if not s.get("prohibited")]
-    not_set = [n for n in live_switches if n not in inverted]
+    # documented-but-unset — concrete live inventory switches no
+    # cataloged run sets directly or through a documented alias.
+    # Prohibited switches belong to their own category; wildcard pattern
+    # rows (e.g. b2tqna_alfa*) cannot be set literally; aliases are
+    # alternate spellings of their canonical switch rather than distinct
+    # options.  Two exact identities always hold for every catalog:
+    #   documented_switches
+    #     == indexed_live + documented_set_via_alias + documented_not_set
+    #   distinct_switches_set
+    #     == indexed_live + indexed_outside_documented
+    live_rows = [
+        s for s in inv["switches"]
+        if not s.get("prohibited")
+        and not s.get("alias_of")
+        and not switch_inventory.is_wildcard_pattern(s["switch"])
+    ]
+    live_switches = [s["switch"] for s in live_rows]
+    live_set = set(live_switches)
+    set_via_alias = [
+        s["switch"] for s in live_rows
+        if s["switch"] not in inverted
+        and any(a in inverted for a in (s.get("aliases") or ()))
+    ]
+    via_alias_set = set(set_via_alias)
+    not_set = [
+        n for n in live_switches
+        if n not in inverted and n not in via_alias_set
+    ]
+    indexed_outside_documented = sum(
+        1 for k in inverted if k not in live_set
+    )
     skipped_total = (
         sum(len(rb.get("parse_skips", ())) for rb in runs_block.values())
         + sum(len(fd.get("parse_skips", ()))
@@ -797,12 +877,18 @@ def build(groups: list[dict] | None = None,
         "family_decks": family_decks,
         "inverted_index": inverted,
         "documented_not_set": not_set,
+        **({"documented_set_via_alias": set_via_alias}
+           if set_via_alias else {}),
         "counts": {**{v: counts.get(v, 0) for v in VS_DEFAULT_VALUES},
                    "runs": len(runs_block),
                    "absent_runs": len(absent),
                    "distinct_switches_set": len(inverted),
                    "documented_switches": len(live_switches),
                    "documented_not_set": len(not_set),
+                   **({"documented_set_via_alias": len(set_via_alias)}
+                      if set_via_alias else {}),
+                   **({"indexed_outside_documented": indexed_outside_documented}
+                      if indexed_outside_documented else {}),
                    # additive, only when lines were skipped: keeps a
                    # corpus of clean decks byte-identical
                    **({"skipped_switch_lines": skipped_total}

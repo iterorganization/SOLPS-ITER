@@ -250,3 +250,27 @@ def test_second_run_names_a_file_that_cannot_be_read(
             "until the file is readable") in out
     assert "to rebuild anyway: askthedocs setup --force" in out
     assert db.read_bytes() == before      # nothing was rebuilt
+
+
+def test_second_run_flags_stale_build_schema(
+        checkout: Path, live_source: Path, store_factory, capsys,
+        tmp_path: Path):
+    import json
+    from askthedocs import locate
+
+    share = tmp_path / "share"
+    db = store_factory(share, source_file=live_source)
+    (share / locate.SUMMARY_NAME).write_text(
+        json.dumps({"schema": "askthedocs-build/1"}), encoding="utf-8"
+    )
+    before = db.read_bytes()
+
+    code = run_setup(checkout / "SOLPS-ITER", share=share)
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "freshness: current" not in out
+    assert "askthedocs-build/1" in out
+    assert locate.BUILD_SCHEMA in out
+    assert "askthedocs setup --force" in out
+    assert db.read_bytes() == before      # never rebuilt silently

@@ -58,7 +58,7 @@ DB_NAME = "askthedocs.db"
 SUMMARY_NAME = "build_summary.json"
 
 # Schema id of the build manifest this package reads.
-BUILD_SCHEMA = "askthedocs-build/1"
+BUILD_SCHEMA = "askthedocs-build/2"
 
 # Tables every chunk store carries (identity check).
 _STORE_TABLES = frozenset({"chunks", "chunks_fts"})

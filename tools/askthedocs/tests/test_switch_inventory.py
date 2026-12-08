@@ -35,9 +35,9 @@ def test_the_askthedocs_face_reexports_the_twin():
     # documentation files, the build writes the payload)
     from askthedocs import switches
     for name in ("inventory", "write_inventory", "census_reads",
-                 "documented_defaults", "documented_switchgroup_patterns",
-                 "prohibited_switches", "B2INPUT", "ENTITIES", "IPMAIN",
-                 "PARSER_CITE", "SCHEMA"):
+                 "documented_aliases", "documented_defaults",
+                 "documented_switchgroup_patterns", "prohibited_switches",
+                 "B2INPUT", "ENTITIES", "IPMAIN", "PARSER_CITE", "SCHEMA"):
         assert getattr(switches, name) is getattr(switch_inventory, name)
 
 
@@ -49,10 +49,14 @@ def test_census_skips_comments_and_missing_module_raises_value_error(tmp_path: P
     (src / "demo.F").write_text(
         "c call ipgeti('skip_c', a)\n"
         "! call ipgeti('skip_bang', a)\n"
-        "      call ipgeti('keep_a', a); call ipgetr('keep_b', b) ! call ipgeti('skip_tail', c)\n",
+        "      call ipgeti('keep_a', a); call ipgetr('keep_b', b) ! call ipgeti('skip_tail', c)\n"
+        "      call ipgetr('b2tral_amfact_'//chns, x)\n"
+        "      call ipgeti('b2npmo_b2sifr_', v)\n",
         encoding="ascii",
     )
-    assert sorted(switch_inventory.census_reads(tmp_path)) == ["keep_a", "keep_b"]
+    assert sorted(switch_inventory.census_reads(tmp_path)) == [
+        "b2npmo_b2sifr_", "keep_a", "keep_b"
+    ]
 
     doc = src / "documentation"
     doc.mkdir()
@@ -169,3 +173,92 @@ def test_wildcard_patterns_and_switchgroup_guard(tmp_path: Path):
     assert "documented via wildcard pattern: b2tqna_alfa*" in switches.chunk_text(
         by_name["b2tqna_alfa1"]
     )
+
+
+def test_documented_aliases_and_chunk_text(tmp_path: Path):
+    import pytest
+    from askthedocs import switches
+
+    src = tmp_path / "modules" / "B2.5" / "src"
+    (src / "documentation").mkdir(parents=True)
+    (src / "demo.F").write_text(
+        "      call ipgeti('eirene_ionising_core', ic)\n"
+        "      if (ic.eq.0)\n"
+        "     >  call ipgeti('eirene_ionizing_core', ic)\n",
+        encoding="ascii",
+    )
+    (src / "documentation" / "b2input.xml").write_text(
+        "<modules><module name='b2mn.dat'>\n"
+        "<switch><name>eirene_ionising_core</name><default>0</default>"
+        "<type>integer</type>"
+        "<description>First line.<br/>'eirene_ionizing_core' is an alias for "
+        "this switch. This is an alias for eirene_ionising_core. "
+        "al-two is an alias for this switch. foo.bar_1 is an alias for this "
+        "switch. `al_bt` is an alias for this switch. (al_par) is an alias "
+        "for this switch. Switch<tt>al_tt</tt> is an alias for this switch."
+        "</description></switch>\n"
+        "<switch><name>pat_*_x</name><default>1</default>"
+        "<description>al_pat is an alias for pat_*_x.</description></switch>\n"
+        "<switch><name>pat_..</name><default>2</default>"
+        "<description>'al_dot' is an alias for 'pat_..'.</description></switch>\n"
+        "<switchgroup><name>b2news_fac*</name>"
+        "<description>b2news_facExB_tanh_a is an alias for b2news_fac_ExB_tanh_a. "
+        "It is an alias for b2news_fac_ExB_tanh_a, which is an alias for "
+        "b2news_fac_ExB_tanh_a; the former is an alias for b2news_fac_ExB_tanh_a."
+        "</description>"
+        "<switch><name>b2news_fac_ExB_tanh_a</name><default>0.0</default>"
+        "<type>real</type></switch>"
+        "</switchgroup>\n"
+        "</module></modules>\n",
+        encoding="utf-8",
+    )
+    aliases = switch_inventory.documented_aliases(tmp_path)
+    assert aliases == {
+        "eirene_ionizing_core": "eirene_ionising_core",
+        "al_bt": "eirene_ionising_core",
+        "al_par": "eirene_ionising_core",
+        "al_tt": "eirene_ionising_core",
+        "al_pat": "pat_*_x",
+        "al_dot": "pat_..",
+        "b2news_facexb_tanh_a": "b2news_fac_exb_tanh_a",
+    }
+    inv = switch_inventory.inventory(tmp_path)
+    by_name = {s["switch"]: s for s in inv["switches"]}
+    assert by_name["eirene_ionizing_core"]["documented"] is True
+    assert by_name["eirene_ionizing_core"]["default"] == "0"
+    assert by_name["eirene_ionizing_core"]["alias_of"] == "eirene_ionising_core"
+    assert "eirene_ionizing_core" in by_name["eirene_ionising_core"]["aliases"]
+    assert by_name["b2news_facexb_tanh_a"]["default"] == "0.0"
+    assert "alias of: eirene_ionising_core" in switches.chunk_text(
+        by_name["eirene_ionizing_core"]
+    )
+    assert "canonical wins when non-default" in switches.chunk_text(
+        by_name["eirene_ionizing_core"]
+    )
+    assert "aliases:" in switches.chunk_text(by_name["eirene_ionising_core"])
+
+    # Switch chunk IDs are keyed on switch name, so adding/removing another
+    # switch before it never shifts unrelated chunk IDs (P2-9).
+    chunks_before = {c.section: c.chunk_id for c in switches.chunks(inv)}
+    inv_plus = dict(inv, switches=[
+        {"switch": "aaa_inserted_first", "default": "0", "type": None,
+         "description": None, "documented": True, "reads": []},
+        *inv["switches"],
+    ])
+    chunks_after = {c.section: c.chunk_id for c in switches.chunks(inv_plus)}
+    for name, cid in chunks_before.items():
+        assert chunks_after[name] == cid
+
+    # Conflicting alias targets emit a warning and keep first target.
+    (src / "documentation" / "b2input.xml").write_text(
+        "<modules><module name='b2mn.dat'>\n"
+        "<switch><name>canon_a</name><default>0</default>"
+        "<description>'al_dup' is an alias for this switch.</description></switch>\n"
+        "<switch><name>canon_b</name><default>1</default>"
+        "<description>'al_dup' is an alias for this switch.</description></switch>\n"
+        "</module></modules>\n",
+        encoding="utf-8",
+    )
+    with pytest.warns(UserWarning, match="al_dup"):
+        dup = switch_inventory.documented_aliases(tmp_path)
+    assert dup == {"al_dup": "canon_a"}
