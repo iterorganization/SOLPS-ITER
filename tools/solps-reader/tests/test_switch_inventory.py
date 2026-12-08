@@ -252,3 +252,169 @@ def test_documented_defaults_missing_module_raises_value_error(tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="b2mn.dat"):
         switch_inventory.documented_defaults(tmp_path)
+
+
+def test_wildcards_and_switchgroup_guard_in_switchsets(
+        tmp_path: Path, checkout_factory, monkeypatch) -> None:
+    """'*' and '.' wildcards in b2input.xml resolve concrete switches
+    (both Fortran-censused and dynamic names like b2tral_amfact_001),
+    guarded suffix <switchgroup> patterns like b2._iout resolve verified
+    Fortran read sites, and broad heading groups never hide typos."""
+    repos = checkout_factory(base="repos_wild")
+    src = repos / "SOLPS-ITER" / "modules" / "B2.5" / "src"
+    (src / "transport").mkdir(parents=True, exist_ok=True)
+    (src / "transport" / "b2tqna.F").write_text(
+        "      call ipgetr('b2tqna_alfa1', a1)\n"
+        "      call ipgetr('b2tqna_alfa2', a2)\n"
+        "      call ipgeti('b2nxfx_iout', io)\n",
+        encoding="ascii",
+    )
+    (src / "documentation" / "b2input.xml").write_text(
+        "<modules><module name='b2mn.dat'>\n"
+        "<switch><name>b2tqna_alfa*</name><default>0.0</default>"
+        "<type>real</type><description>alfa</description></switch>\n"
+        "<switch><name>b2tral_amfact_***</name><default>1.0</default>"
+        "<type>real</type><description>mass factor</description></switch>\n"
+        "<switchgroup><name>b2._iout</name>"
+        "<description>routine debug output</description>"
+        "<switch><name>b2wdat_iout</name><default>0</default>"
+        "<type>integer</type></switch></switchgroup>\n"
+        "<switchgroup><name>eirene_*</name>"
+        "<description>heading only</description>"
+        "<switch><name>eirene_na_min</name><default>0</default></switch>"
+        "</switchgroup>\n"
+        "</module></modules>\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(floor.REPOS_ENV, str(repos))
+    runs = tmp_path / "myruns"
+    _write_run(runs / "SYNTH_wild")
+    (runs / "SYNTH_wild" / "run1" / "b2mn.dat").write_text(
+        "*endphy\n"
+        "'b2tqna_alfa1' '0.0'\n"
+        "'b2tqna_alfa2' '0.3'\n"
+        "'b2nxfx_iout' '0'\n"
+        "'b2tral_amfact_001' '1.0'\n"
+        "'b2bogus_iout' '1'\n"
+        "'eirene_typo' '1'\n",
+        encoding="ascii",
+    )
+    sources = tmp_path / "home" / "sources.json"
+    out = tmp_path / "out"
+    _run_builder(runs, sources, out)
+    art = json.loads((out / "switchsets.json").read_text(encoding="utf-8"))
+    run_entry = art["runs"]["myruns/SYNTH_wild/run1"]
+    sw = run_entry["switches"]
+    assert sw["b2tqna_alfa1"]["vs_default"] == "same"
+    assert sw["b2tqna_alfa1"]["default"] == "0.0"
+    assert sw["b2tqna_alfa1"]["matched_pattern"] == "b2tqna_alfa*"
+    assert sw["b2tqna_alfa2"]["vs_default"] == "differs"
+    assert sw["b2tqna_alfa2"]["default"] == "0.0"
+    assert sw["b2nxfx_iout"]["vs_default"] == "same"
+    assert sw["b2nxfx_iout"]["default"] == "0"
+    assert sw["b2nxfx_iout"]["matched_pattern"] == "b2._iout"
+    # dynamic switch not in Fortran literal census matches <switch> wildcard
+    assert sw["b2tral_amfact_001"]["vs_default"] == "same"
+    assert sw["b2tral_amfact_001"]["default"] == "1.0"
+    assert sw["b2tral_amfact_001"]["matched_pattern"] == "b2tral_amfact_***"
+    assert "b2tral_amfact_001" in art["inverted_index"]
+    # typo not in Fortran census and broad heading group stay unknown
+    assert sw["b2bogus_iout"]["vs_default"] == "unknown_to_inventory"
+    assert sw["eirene_typo"]["vs_default"] == "unknown_to_inventory"
+    assert run_entry["unknown_to_inventory"] == ["b2bogus_iout", "eirene_typo"]
+
+
+def test_obsolete_prohibited_category_precedence_html_and_mcp(
+        tmp_path: Path, checkout_factory, monkeypatch) -> None:
+    """Switches listed in B2.5's ipprhp classify as obsolete/prohibited
+    even if still documented in b2input.xml, carry their replacement
+    guidance into switchsets.json, HTML pages, and MCP tools, and are
+    excluded from unknown_to_inventory and documented_not_set."""
+    import build_catalog
+    from solps_reader import mcp
+
+    repos = checkout_factory(base="repos_prohib")
+    src = repos / "SOLPS-ITER" / "modules" / "B2.5" / "src"
+    (src / "utility").mkdir(parents=True, exist_ok=True)
+    (src / "utility" / "b2mod_ipmain.F").write_text(
+        "      subroutine ipprhp ()\n"
+        "      select case (ipnam(ip))\n"
+        "      case ('b2trcl_conductive limit')\n"
+        "        write (*,'(a)') 'Prohibited switch',\n"
+        "     &   trim(ipnam(ip)),'Use b2trcl_conductive_limit instead'\n"
+        "      case ('b2npmo_modvis')\n"
+        "        write (*,'(a)') 'Prohibited switch',\n"
+        "     &   trim(ipnam(ip)),'Now obsolete'\n"
+        "      case ('eirene_lhalpha')\n"
+        "        write (*,'(a)') 'Prohibited switch',\n"
+        "     &   trim(ipnam(ip)),'Use \"DEFINE_LINES\" in block 12 '//\n"
+        "     &   'of Eirene input file instead'\n"
+        "      case ('b2agdr_redef_pbs','b2mndr_redef_pbs')\n"
+        "        write (*,'(a)') 'Prohibited switch',\n"
+        "     &   trim(ipnam(ip)),'Deprecated, '//\n"
+        "     &   're-run b2ag using \"b2agdr_redef_gmtry\"'\n"
+        "      case default\n"
+        "        prohib = .false.\n"
+        "      end select\n"
+        "      end subroutine ipprhp\n",
+        encoding="ascii",
+    )
+    (src / "documentation" / "b2input.xml").write_text(
+        "<modules><module name='b2mn.dat'>\n"
+        "<switch><name>b2eirene</name><default>.true.</default>"
+        "<type>logical</type><description>ok</description></switch>\n"
+        "<switch><name>eirene_lhalpha</name><default>1</default>"
+        "<type>integer</type><description>stale doc</description></switch>\n"
+        "</module></modules>\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(floor.REPOS_ENV, str(repos))
+    runs = tmp_path / "myruns"
+    _write_run(runs / "SYNTH_prohib")
+    (runs / "SYNTH_prohib" / "run1" / "b2mn.dat").write_text(
+        "*endphy\n"
+        "'b2eirene' '.true.'\n"
+        "'b2npmo_modvis' '1'\n"
+        "'b2trcl_conductive limit' '1'\n"
+        "'eirene_lhalpha' '1'\n"
+        "'b2agdr_redef_pbs' '1'\n",
+        encoding="ascii",
+    )
+    sources = tmp_path / "home" / "sources.json"
+    cat_root = tmp_path / "cat"
+    out = cat_root / "out"
+    _run_builder(runs, sources, out)
+    art = json.loads((out / "switchsets.json").read_text(encoding="utf-8"))
+    run_name = "myruns/SYNTH_prohib/run1"
+    run_entry = art["runs"][run_name]
+    sw = run_entry["switches"]
+    assert sw["b2eirene"]["vs_default"] == "same"
+    for name in ("b2npmo_modvis", "b2trcl_conductive limit",
+                 "eirene_lhalpha", "b2agdr_redef_pbs"):
+        assert sw[name]["vs_default"] == "obsolete/prohibited"
+        assert sw[name]["prohibited_message"]
+        assert name in art["inverted_index"]
+    assert run_entry["unknown_to_inventory"] == []
+    assert run_entry["documented_false"]["count"] == 0
+    assert run_entry["obsolete_prohibited"]["count"] == 4
+    assert art["counts"]["obsolete/prohibited"] == 4
+    assert "b2mndr_redef_pbs" not in art["documented_not_set"]
+
+    # HTML rendering on run page and switch index
+    run_html = build_catalog.switches_section(run_entry)
+    assert "obsolete/prohibited" in run_html
+    assert "Obsolete / prohibited switches" in run_html
+    assert "Use b2trcl_conductive_limit instead" in run_html
+    idx_html = build_catalog.build_switches_page(art, "0" * 32)
+    assert 'data-filter-contains="obsolete/prohibited"' in idx_html
+    assert "b2npmo_modvis" in idx_html
+    assert "Now obsolete" in idx_html
+
+    # MCP rendering
+    (out / "index.json").write_text("{}", encoding="utf-8")
+    rs = mcp.run_switches("SYNTH_prohib", catalog_dir=str(cat_root))
+    assert "obsolete/prohibited" in rs
+    assert "Use b2trcl_conductive_limit instead" in rs
+    sr = mcp.switch_runs("b2npmo_modvis", catalog_dir=str(cat_root))
+    assert "obsolete/prohibited" in sr
+    assert "Now obsolete" in sr

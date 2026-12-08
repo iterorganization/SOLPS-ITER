@@ -96,6 +96,7 @@ BADGES = {
     "same": ("#e1ebf8", "#1b4a89"),
     "differs": ("#fdc799", "#7f3c04"),
     "no_default_in_inventory": ("#ebedf3", "#4a5164"),
+    "obsolete/prohibited": ("#f9e2de", "#9e1f16"),
     "unknown_to_inventory": ("#e9e5f8", "#443a8e"),
     # wall-gate verdicts (the manifests' wall_geometry block,
     # recorded for every run): pass paints, every other
@@ -117,7 +118,8 @@ BADGES_FALLBACK = ("#eef1f4", "#57606a")
 # out/switchsets.json vs_default_values order (catalog-switchsets/1) —
 # the artifact's own enum order governs the tally chips.
 VS_DEFAULT_ORDER = (
-    "same", "differs", "no_default_in_inventory", "unknown_to_inventory")
+    "same", "differs", "no_default_in_inventory",
+    "obsolete/prohibited", "unknown_to_inventory")
 
 def _switches_head(root: str = "../../../") -> str:
     """Switches section heading with a page-depth-relative link."""
@@ -2918,6 +2920,16 @@ def switches_section(entry: dict | None,
             '<thead><tr><th scope="col">Switch</th>'
             '<th scope="col">Value</th></tr></thead>\n'
             f"<tbody>\n{co_rows}\n</tbody>\n</table>")
+    prohib = entry.get("obsolete_prohibited") or {}
+    if prohib.get("count"):
+        prohib_items = "\n".join(
+            f'<li><span class="mono">{html.escape(n)}</span>: '
+            f"{html.escape(msg)}</li>"
+            for n, msg in sorted((prohib.get("switches") or {}).items()))
+        parts.append(
+            f'<p class="sub">Obsolete / prohibited switches (rejected by '
+            f'B2.5 <span class="mono">ipprhp</span>, {prohib["count"]}):</p>\n'
+            f'<ul class="skips">\n{prohib_items}\n</ul>')
     unknown = entry.get("unknown_to_inventory") or []
     if unknown:
         parts.append(
@@ -2990,9 +3002,30 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
     # footnote names them verbatim WITH the runs that set them (runs in
     # artifact order, first-occurrence order for the names themselves).
     unknown: dict[str, list[str]] = {}
+    prohibited: dict[str, tuple[str, list[str]]] = {}
     for run, entry in switchsets["runs"].items():
         for n in entry.get("unknown_to_inventory") or []:
             unknown.setdefault(n, []).append(run)
+        for n, msg in ((entry.get("obsolete_prohibited") or {})
+                       .get("switches") or {}).items():
+            if n not in prohibited:
+                prohibited[n] = (msg, [run])
+            else:
+                prohibited[n][1].append(run)
+    prohibited_items = "\n".join(
+        f'<li><span class="mono">{html.escape(n)}</span> '
+        f"({html.escape(msg)}): "
+        + ", ".join(
+            f'<a class="mono" '
+            f'href="../{url(r)}/index.html">'
+            f"{html.escape(r)}</a>" for r in runs)
+        + "</li>"
+        for n, (msg, runs) in sorted(prohibited.items()))
+    prohibited_block = (
+        '<p class="sub">Obsolete / prohibited switches (rejected by '
+        'B2.5 <span class="mono">ipprhp</span>):</p>\n'
+        f'<ul class="skips">\n{prohibited_items}\n</ul>'
+    ) if prohibited_items else ""
     unknown_items = "\n".join(
         f'<li><span class="mono">{html.escape(n)}</span>: '
         + ", ".join(
@@ -3084,8 +3117,9 @@ def build_switches_page(switchsets: dict, artifact_md5: str) -> str:
         # row per source, md5s in their own cells — the page's own
         # header pattern).
         '<section id="honest-absence">\n<h2>Honest absence</h2>',
-        f'<p class="sub">Ledger over all {sum(counts[v] for v in VS_DEFAULT_ORDER)} '
+        f'<p class="sub">Ledger over all {sum(counts.get(v, 0) for v in VS_DEFAULT_ORDER)} '
         f"switch entries:<br>{ledger}.</p>",
+        *([prohibited_block] if prohibited_block else []),
         '<p class="sub">Names unknown to the documented switch '
         "inventory are never inverted-index keys: index keys are exactly "
         "the documented citation names, so a citation can always name its "

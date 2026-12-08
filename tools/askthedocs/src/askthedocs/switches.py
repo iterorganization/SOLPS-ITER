@@ -18,11 +18,14 @@ from askthedocs import store
 from askthedocs.switch_inventory import (  # noqa: F401  (re-exports)
     B2INPUT,
     ENTITIES,
+    IPMAIN,
     PARSER_CITE,
     SCHEMA,
     census_reads,
     documented_defaults,
+    documented_switchgroup_patterns,
     inventory,
+    prohibited_switches,
     write_inventory,
 )
 
@@ -39,8 +42,16 @@ SOURCE = "b2mn.dat"
 def chunk_text(entry: dict[str, Any]) -> str:
     """Citable text for one switch chunk (self-contained provenance)."""
     lines = [f"b2mn.dat switch {entry['switch']}"]
+    if entry.get("prohibited"):
+        site = entry.get("prohibited_site") or {}
+        loc = (f"{site['file']}:{site['line']}"
+               if site.get("file") and site.get("line") else IPMAIN)
+        msg = entry.get("prohibited_message") or "Obsolete/prohibited switch"
+        lines.append(f"status: obsolete/prohibited ({loc}, ipprhp): {msg}")
     default = entry.get("default")
     lines.append(f"default: {default if default is not None else '(not documented)'}")
+    if entry.get("matched_pattern"):
+        lines.append(f"documented via wildcard pattern: {entry['matched_pattern']}")
     if entry.get("type"):
         lines.append(f"type: {entry['type']}")
     if entry.get("description"):

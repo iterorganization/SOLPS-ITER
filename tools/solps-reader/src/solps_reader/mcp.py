@@ -911,7 +911,8 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
     read), joined to the documentation inventory: per switch, its value,
     whether it came from the run dir or the family deck (source_file),
     how it compares to the documented default (vs_default: same /
-    differs / no_default_in_inventory / unknown_to_inventory), and
+    differs / no_default_in_inventory / obsolete/prohibited /
+    unknown_to_inventory), and
     whether it is documented at all. Sorted by switch name; switches
     absent from the inventory are listed with their flag, never dropped.
 
@@ -985,6 +986,13 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
         out.append(f"commented out in this deck: {commented['count']} "
                    "(kept in the deck file, not used by the run): "
                    f"{co_names}")
+    prohibited = entry.get("obsolete_prohibited") or {}
+    if prohibited.get("count"):
+        pr_lines = "; ".join(
+            f"{n} ({msg})" for n, msg in sorted(
+                (prohibited.get("switches") or {}).items()))
+        out.append(f"obsolete/prohibited in this deck (B2.5 ipprhp): "
+                   f"{prohibited['count']}: {pr_lines}")
     out += [
         "",
         f"{'switch':<34} {'value':<12} {'from':<5} {'vs_default':<23} documented",
@@ -993,6 +1001,8 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
         e = entry["switches"][key]
         if e["vs_default"] == "unknown_to_inventory":
             documented = "absent"
+        elif e["vs_default"] == "obsolete/prohibited":
+            documented = "prohibited"
         elif key in undocumented:
             documented = "no"
         else:
@@ -1003,8 +1013,9 @@ def run_switches(run: str, catalog_dir: str = "") -> str:
         )
     out += [
         "",
-        "documented: yes/no = askthedocs inventory entry (no = known read, "
-        "undocumented); absent = not in the inventory at all.",
+        "documented: yes/no = switch inventory entry (no = known read, "
+        "undocumented); prohibited = rejected by B2.5 ipprhp; "
+        "absent = not in the inventory at all.",
         "unknown_to_inventory switches are never dropped: the deck sets "
         "them, no citation can name them.",
         "Per-switch docs: the askthedocs MCP face (search_docs "
@@ -1018,7 +1029,8 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
     """The citation->runs direction of the documentation<->run join:
     which cataloged runs set a switch, and to what. Per run: name,
     family, value, and vs_default (same / differs / no_default_in_inventory
-    / unknown_to_inventory), plus the docs pointer so a citation chains
+    / obsolete/prohibited / unknown_to_inventory), plus the docs pointer
+    so a citation chains
     straight into the askthedocs MCP face (search_docs/get_chunk).
 
     `switch` is the EXACT switch name (the askthedocs source_switch citation
@@ -1129,6 +1141,15 @@ def switch_runs(switch: str, catalog_dir: str = "") -> str:
             e = table[run]["switches"][n]
             out.append(f"{run:<42} {family:<22} {n:<24} "
                        f"{e['value']:<8} {e['vs_default']}")
+    for n in names:
+        msg = next(
+            (table[r]["switches"][n].get("prohibited_message")
+             for r in sorted(common)
+             if table[r]["switches"][n].get("prohibited_message")),
+            None,
+        )
+        if msg:
+            out += ["", f"note: {n} is obsolete/prohibited (B2.5 ipprhp): {msg}"]
     for n in names:
         if n not in idx:
             out += ["",

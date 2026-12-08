@@ -507,7 +507,8 @@ def _index_build(repos: dict[str, Path], *, bar: Progress,
         cat = fortran.source_category(p.relative_to(iter_repo).as_posix())
         src_totals[cat] = src_totals.get(cat, 0) + 1
     switch_entries = len(set(switches.census_reads(iter_repo))
-                         | set(switches.documented_defaults(iter_repo)))
+                         | set(switches.documented_defaults(iter_repo))
+                         | set(switches.prohibited_switches(iter_repo)))
     bar.set_pending(_pending_entries(doc_counts, src_totals,
                                      switch_entries))
     bar.start(files_total=sum(doc_counts.values()) + sum(src_totals.values()),

@@ -379,7 +379,8 @@ def test_readings_at_caches_by_ref_and_schema(
 
     monkeypatch.setattr(b2_5_drift.pinned_checkout, "pinned_root", spy_pin)
     first = b2_5_drift.readings_at(checkout, c["c1"], cache_dir=cache)
-    assert first == {"switches": 1, "documented": 1, "with_reads": 0, "read_sites": 0}
+    assert first == {"switches": 1, "documented": 1, "with_reads": 0,
+                     "read_sites": 0, "prohibited": 0}
     assert len(pin_calls) == 1
 
     # Second call reuses cache without pinning again

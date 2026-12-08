@@ -137,7 +137,7 @@ INVENTORY_NAME = "inventory"
 #: freshness version of the fingerprint record itself; bump when the
 #: fingerprint's inputs change meaningfully (the twin's SCHEMA rides
 #: the record too, so an extraction change already invalidates)
-FP_SCHEMA = "catalog-switch-fingerprint/1"
+FP_SCHEMA = "catalog-switch-fingerprint/2"
 
 
 def inventory_dir(sources_file: Path | None = None) -> Path:
@@ -337,7 +337,8 @@ def ensure_inventory(inv_dir: Path) -> tuple[Path, str]:
 
 SCHEMA = "catalog-switchsets/1"
 VS_DEFAULT_VALUES = (
-    "same", "differs", "no_default_in_inventory", "unknown_to_inventory",
+    "same", "differs", "no_default_in_inventory",
+    "obsolete/prohibited", "unknown_to_inventory",
 )
 DECK_DIR = "baserun"
 
@@ -361,8 +362,12 @@ RULES = {
         "wins (:83-87)"
    ),
     "vs_default": (
-        "strip both sides (inventory defaults unquoted from their "
-        "b2input.xml form); both sides Fortran reals (D/d->E, e32.0 "
+        "obsolete/prohibited (listed in subroutine ipprhp of "
+        "modules/B2.5/src/utility/b2mod_ipmain.F, rejected at startup via "
+        "xerrab) takes precedence over all other rungs; otherwise strip "
+        "both sides (inventory defaults unquoted from their b2input.xml "
+        "form, matching exact switch names first and '*' / '.' wildcard "
+        "patterns second); both sides Fortran reals (D/d->E, e32.0 "
         "ipgetr.F:22) -> numeric equality; else exact string equality"
    ),
     "commented_out": (
@@ -500,12 +505,15 @@ def default_of(inv_row: dict) -> str | None:
 
 
 def classify(value: str, inv_row: dict | None) -> str:
-    """The vs_default ladder : unknown_to_inventory for switches
-    absent from the inventory; no_default_in_inventory for documented:
-    false rows (known read, no default recorded); then the numeric /
-    string rungs."""
+    """The vs_default ladder: obsolete/prohibited for switches listed in
+    B2.5's ipprhp (takes precedence even if still in b2input.xml or
+    ipget); unknown_to_inventory for switches absent from the inventory;
+    no_default_in_inventory for documented:false rows (known read, no
+    default recorded); then the numeric / string rungs."""
     if inv_row is None:
         return "unknown_to_inventory"
+    if inv_row.get("prohibited"):
+        return "obsolete/prohibited"
     d = default_of(inv_row)
     if d is None:
         return "no_default_in_inventory"
@@ -560,6 +568,7 @@ def build(groups: list[dict] | None = None,
             "resolution and read; rebuild")
     inv = json.loads(inventory_path.read_bytes().decode("latin-1"))
     by_name = {s["switch"]: s for s in inv["switches"]}
+    wildcards = switch_inventory.compile_inventory_wildcards(inv["switches"])
 
     walk = [(g["path"], g["slug"], run_dir)
             for g in groups if g["status"] == "ok"
@@ -603,32 +612,54 @@ def build(groups: list[dict] | None = None,
         for sk in skipped:
             print(f"warning: {name}: {disp}: line {sk['line']}: "
                   f"{sk['reason']}; line skipped")
+        sw_entries: dict[str, dict] = {}
+        unknown_names: list[str] = []
+        doc_false_names: list[str] = []
+        prohibited_map: dict[str, str] = {}
+        for key, value in switches.items():
+            row = switch_inventory.lookup_switch(key, by_name, wildcards)
+            vs = classify(value, row)
+            item: dict = {
+                "value": value,
+                "source_file": source,
+                "vs_default": vs,
+            }
+            if row is not None:
+                # additive: the inventory default VERBATIM (null
+                # stays null); unknown names carry no default key.
+                item["default"] = row["default"]
+                if row["switch"] != key:
+                    item["matched_pattern"] = row["switch"]
+                elif row.get("matched_pattern"):
+                    item["matched_pattern"] = row["matched_pattern"]
+                if row.get("prohibited"):
+                    msg = (row.get("prohibited_message")
+                           or "Obsolete/prohibited switch")
+                    item["prohibited_message"] = msg
+                    prohibited_map[key] = msg
+                elif not row["documented"]:
+                    doc_false_names.append(key)
+            else:
+                unknown_names.append(key)
+            sw_entries[key] = item
         runs_block[name] = {
             "switch_count": len(switches),
             # additive, only when the scan skipped lines: the durable
             # record behind the warnings (stdout scrolls, the
             # artifact stays)
             **({"parse_skips": skipped} if skipped else {}),
-            "switches": {
-                key: {
-                    "value": value, "source_file": source,
-                    "vs_default": classify(value, by_name.get(key)),
-                    # additive: the inventory default VERBATIM (null
-                    # stays null); unknown names carry no default key.
-                    **({"default": by_name[key]["default"]}
-                       if key in by_name else {}),
-                }
-                for key, value in switches.items()
-            },
-            "unknown_to_inventory": sorted(
-                k for k in switches if k not in by_name),
+            "switches": sw_entries,
+            "unknown_to_inventory": sorted(unknown_names),
             "documented_false": {
-                "count": sum(1 for k in switches
-                             if k in by_name and not by_name[k]["documented"]),
-                "switches": sorted(
-                    k for k in switches
-                    if k in by_name and not by_name[k]["documented"]),
+                "count": len(doc_false_names),
+                "switches": sorted(doc_false_names),
             },
+            # additive, only when the deck sets switches prohibited by
+            # B2.5's ipprhp routine
+            **({"obsolete_prohibited": {
+                    "count": len(prohibited_map),
+                    "switches": dict(sorted(prohibited_map.items()))}}
+               if prohibited_map else {}),
             # additive, only when the deck comments switches out: the
             # verbatim record behind every exclusion (the parity rule
             # solver echo = active + commented out reads THIS group)
@@ -708,11 +739,16 @@ def build(groups: list[dict] | None = None,
 
     # join census over the indexed switches (the same ^See
     # description prose form styles by — measured, not assumed).
-    usable = sum(1 for k in inverted
-                 if by_name[k]["default"] is not None
-                 and not by_name[k]["default"].startswith("See description"))
+    usable = 0
+    missing = 0
+    for k in inverted:
+        row = switch_inventory.lookup_switch(k, by_name, wildcards)
+        if row is None:
+            missing += 1
+        elif (row["default"] is not None
+              and not row["default"].startswith("See description")):
+            usable += 1
     prose_or_null = len(inverted) - usable
-    missing = sum(1 for k in inverted if k not in by_name)
     rules = {**RULES,
              "default_display": DEFAULT_RULE.format(
                  usable=usable, prose_or_null=prose_or_null, missing=missing)}
@@ -720,13 +756,14 @@ def build(groups: list[dict] | None = None,
     counts = Counter(e["vs_default"]
                      for rb in runs_block.values()
                      for e in rb["switches"].values())
-    # documented-but-unset — inventory names no cataloged run
-    # sets.  Additive keys, display only: the switch page's collapsed
-    # block renders them; they are never index keys, never classified
-    # (their vs_default story is "no entry at all").  Inventory order,
-    # the census's own.
-    not_set = [s["switch"] for s in inv["switches"]
-               if s["switch"] not in inverted]
+    # documented-but-unset — live inventory names no cataloged run
+    # sets (prohibited switches belong to their own category, never
+    # presented as live options to turn on).  Additive keys, display
+    # only: the switch page's collapsed block renders them; they are
+    # never index keys, never classified.  Inventory order.
+    live_switches = [s["switch"] for s in inv["switches"]
+                     if not s.get("prohibited")]
+    not_set = [n for n in live_switches if n not in inverted]
     skipped_total = (
         sum(len(rb.get("parse_skips", ())) for rb in runs_block.values())
         + sum(len(fd.get("parse_skips", ()))
@@ -764,7 +801,7 @@ def build(groups: list[dict] | None = None,
                    "runs": len(runs_block),
                    "absent_runs": len(absent),
                    "distinct_switches_set": len(inverted),
-                   "documented_switches": inv["counts"]["switches"],
+                   "documented_switches": len(live_switches),
                    "documented_not_set": len(not_set),
                    # additive, only when lines were skipped: keeps a
                    # corpus of clean decks byte-identical
@@ -884,6 +921,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{sum(rb['switch_count'] for rb in art['runs'].values())} "
           f"switch entries ({c['same']} same / {c['differs']} differs / "
           f"{c['no_default_in_inventory']} no-default / "
+          f"{c.get('obsolete/prohibited', 0)} obsolete/prohibited / "
           f"{c['unknown_to_inventory']} unknown_to_inventory)"
           f"{commented}{lines}, "
           f"{c['distinct_switches_set']} distinct indexed switches")
