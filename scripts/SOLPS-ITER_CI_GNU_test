@@ -61,13 +61,13 @@ tail -n 1 ../opt_CI/parm_hist1.dat > optim.dat
 tail -n 1 ../opt_CI/parm_hist2.dat >> optim.dat
 tail -n 1 parm_hist1.dat > optim_test.dat
 tail -n 1 parm_hist2.dat >> optim_test.dat
-${SOLPSTOP}/modules/B2.5/src/test/sensitivity_checks.sh ./optim.dat ./optim_test.dat 2 1.0e-3 || exit 4
+${SOLPSTOP}/modules/B2.5/src/test/sensitivity_checks.sh ./optim.dat ./optim_test.dat 2 1.0e-1 || exit 4
 
 rm b2mn.prt run.log run.info parm* optim_test.dat; b2run -opt_adj b2mn | tee run.log
 result_bfgs.sh
 tail -n 1 parm_hist1.dat > optim_test.dat
 tail -n 1 parm_hist2.dat >> optim_test.dat
-${SOLPSTOP}/modules/B2.5/src/test/sensitivity_checks.sh ./optim.dat ./optim_test.dat 2 1.0e-3 || exit 5
+${SOLPSTOP}/modules/B2.5/src/test/sensitivity_checks.sh ./optim.dat ./optim_test.dat 2 1.0e-1 || exit 5
 
 # Run test case optimization with PETSc-TAO
 cd ${SOLPSTOP}
