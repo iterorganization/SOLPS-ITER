@@ -65,9 +65,7 @@ cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_stack.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_eirsrt.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_chord_shift.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_version.F .
-cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_tallies.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_neutr_src_scaling.F .
-cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_wall.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_layer.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_b2plot.F .
 cp $SOLPSTOP/modules/B2.5/src/modules/b2mod_ysmp_sdrv.F .
@@ -175,7 +173,6 @@ cp $SOLPSTOP/modules/B2.5/src/utility/solve_covariance.F .
 cp $SOLPSTOP/modules/B2.5/src/utility/calc_err.F .
 cp $SOLPSTOP/modules/B2.5/src/utility/interp2d.F .
 cp $SOLPSTOP/modules/B2.5/src/utility/invert_matrix.F .
-cp $SOLPSTOP/modules/B2.5/src/utility/mass_density.F .
 cp $SOLPSTOP/modules/B2.5/src/utility/ma28copy.F .
 cp $SOLPSTOP/modules/B2.5/src/utility/find_loc.F .
 cp $SOLPSTOP/modules/B2.5/src/utility/my_out.F .
