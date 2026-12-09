@@ -1,7 +1,7 @@
 # Makefile for fetching large external data
 
 # Shared asset directory is possible on ITER cluster
-EXTERNALDATA ?= https://zenodo.org/records/24418300
+EXTERNALDATA ?= https://zenodo.org/records/25003165
 
 HASHES := $(wildcard *.md5)
 ASSETS = $(HASHES:%.md5=%)
