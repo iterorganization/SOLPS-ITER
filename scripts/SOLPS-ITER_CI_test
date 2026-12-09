@@ -16,6 +16,20 @@ make -j${SLURM_CPUS_PER_TASK:-$(nproc)} solps_nox b25_nox b25_tgt b25_adj b25_he
 # Run test cases
 
 cd ${SOLPSTOP}/runs/examples
+make test_slab_ortho_standalone
+cd test_slab_ortho_standalone
+correct_baserun_timestamps
+mkdir run_new
+cd run_new
+cp ../test_WG/b2.*.parameters .
+cp ../test_WG/b2mn.dat .
+cp ../test_WG/b2fstati .
+setup_baserun_B25_links
+touch b2fstati
+b2run -s b2mn
+${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh ../test_WG/ ./ || exit 1
+
+cd ../..
 make COMPASS_16515_1150ms_D_drift_AFN
 cd COMPASS_16515_1150ms_D_drift_AFN
 export DEVICE=compass
@@ -34,7 +48,7 @@ cp ../run_kin_CI/fort.46.i fort.46
 touch b2fstati
 setup_baserun_eirene_links
 b2run b2mn
-${SOLPSTOP}/modules/B2.5/src/test/run_checks_CI_coupled.sh ../run_kin_CI . || exit 1
+${SOLPSTOP}/modules/B2.5/src/test/run_checks_CI_coupled.sh ../run_kin_CI . || exit 2
 
 # Test to check JSON input also works
 cd ..
@@ -55,9 +69,9 @@ cp ../run_kin_CI/b2time.nc.i b2time.nc
 touch b2fstati
 setup_baserun_eirene_json_links
 b2run b2mn
-${SOLPSTOP}/modules/B2.5/src/test/run_checks_CI_coupled.sh ../run_kin_CI . || exit 2
+${SOLPSTOP}/modules/B2.5/src/test/run_checks_CI_coupled.sh ../run_kin_CI . || exit 3
 
-# Special test to look for restart effects
+# Increase output precision to look for restart effects
 cd ${SOLPSTOP}/modules/B2.5
 cat src/utility/cfwure.F | sed -e "s:ifmt=1:ifmt=0:" > src.local/cfwure.F
 touch src/modules/.new_modules
@@ -92,9 +106,8 @@ b2run -s b2mn
 rm b2mn.prt
 mv b2fstate b2fstati
 b2run -s b2mn
-${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh ../run_AFN_test_20 . || exit 3
+${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh ../run_AFN_test_20 . || exit 4
 cd ..
-
 
 # Compare the different matrix solvers
 # run with ma28
@@ -123,9 +136,8 @@ b2run -s b2mn
 cd ..
 
 # check that the different matrix solvers give the same result
-${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh run_AFN_test_ma28 run_AFN_test_PARDISO || exit 4
-${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh run_AFN_test_ma28 run_AFN_test_UMFPACK || exit 5
-
+${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh run_AFN_test_ma28 run_AFN_test_PARDISO || exit 5
+${SOLPSTOP}/modules/B2.5/src/test/run_checks.sh run_AFN_test_ma28 run_AFN_test_UMFPACK || exit 6
 
 # Now test the coupled code
 mkdir run_CI_test_20
@@ -160,7 +172,7 @@ rm b2mn.prt
 mv b2fstate b2fstati
 echo "'eirene_repeat_first_call' '0'" >> b2mn.dat
 b2run b2mn
-${SOLPSTOP}/modules/B2.5/src/test/run_checks_CI_coupled.sh ../run_CI_test_20 . || exit 6
+${SOLPSTOP}/modules/B2.5/src/test/run_checks_CI_coupled.sh ../run_CI_test_20 . || exit 7
 
 # Go back to normal settings
 cd ${SOLPSTOP}/modules/B2.5

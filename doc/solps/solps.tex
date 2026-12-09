@@ -788,6 +788,7 @@ There is a dedicated directory {\tt \$\{SOLPSTOP\}/runs/examples} which contains
 \begin{sloppypar}
 The cases stored for retrieval include:
 \begin{description}
+  \item[test\_slab\_ortho\_standalone] A trapezoidal slab test case for {\tt B2.5} standalone
   \item[AUG\_16151\_SN\_WG] ASDEX-Upgrade D-only benchmark cases, for a single-null (SN) topology
   \item[AUG\_17151\_DDN\_WG] ASDEX-Upgrade D-only benchmark cases, for a disconnected double-null (DDN) topology
   \item[COMPASS\_16515\_1150ms\_D\_AFN] an unstructured, coarse grid, pure D COMPASS case with drifts and Advanced Fluid Neutrals, and kinetic neutrals without drifts, with a Matlab example script to plot results in the WG code
@@ -3207,7 +3208,18 @@ which contains
   {\tt real}, the basic time at which a switch is to be made to a new
   boundary input file, in $s$
 \item[LCBS]\index{LCBS} {\tt integer array, length NBC}, indices of the core boundary
-  segments in {\tt B2} and {\tt B2.5} for passing to {\tt Eirene}
+  segments in {\tt B2} and {\tt B2.5} for passing to {\tt Eirene}.
+  South boundaries whose cells all lie on closed flux surfaces are core
+  boundaries, and are added to {\tt LCBS} automatically if not listed.
+  On a single-region grid without closed flux surfaces (linear or slab
+  case), a core boundary can only be obtained by declaring it in
+  {\tt LCBS}, and only the first south boundary of the namelist
+  ({\tt BCCHAR='S'}, or {\tt 'A'} for a label-based boundary) can be
+  declared in this way. This artificial core boundary is then treated
+  as a core boundary everywhere one is required or used: boundary
+  conditions restricted to core boundaries (e.g. {\tt BCMOM=15},
+  {\tt BCPOT=12}), core averages, feedback, {\tt Eirene} core recycling
+  and the particle balance
 \end{description}
 Additional boundary conditions modifications due to
 drifts\index{boundary conditions, drifts}\index{drifts, boundary

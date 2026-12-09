@@ -1,5 +1,11 @@
 #! /bin/tcsh -f
 set datapath=`echo $PWD/ | sed -e "s|$SOLPSTOP/||" -e 's|[^/]*/|../|g' -e 's|$|modules/Eirene/Database|'`
+if (! -s ${datapath}/AMdata/amjuel.tex) then
+  set datapath=`canonical $SOLPSTOP`/modules/Eirene/Database
+  if (! -s ${datapath}/AMdata/amjuel.tex) then
+    set datapath=$SOLPSTOP/modules/Eirene/Database
+  endif
+endif
 if (${COMPILER} == "HP") then
   set filestem="ftn"
 else
