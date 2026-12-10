@@ -7,7 +7,7 @@
 % whole page) to absorb any real shortfall like \raggedbottom would, but
 % avoids tripping longtable's \vsplit "Infinite glue shrinkage found in box
 % being split" warning -- and, unlike \flushbottom (no bottom slack at all),
-% doesn't force every page to fill exactly, so it avoids the "Underfull
+% does not force every page to fill exactly, so it avoids the "Underfull
 % \vbox (badness 10000) ... \output is active" warnings \flushbottom caused.
 \def\@textbottom{\vskip \z@ \@plus \textheight\relax}
 \makeatother
@@ -3069,7 +3069,18 @@ which contains
   {\tt real}, the basic time at which a switch is to be made to a new
   boundary input file, in $s$
 \item[LCBS]\index{LCBS} {\tt integer array, length NBC}, indices of the core boundary
-  segments in {\tt B2} and {\tt B2.5} for passing to {\tt Eirene}
+  segments in {\tt B2} and {\tt B2.5} for passing to {\tt Eirene}.
+  South boundaries whose cells all lie on closed flux surfaces are core
+  boundaries, and are added to {\tt LCBS} automatically if not listed.
+  On a single-region grid without closed flux surfaces (linear or slab
+  case), a core boundary can only be obtained by declaring it in
+  {\tt LCBS}, and only the first south boundary of the namelist
+  with {\tt BCCHAR='S'} can be declared in this way.
+  This artificial core boundary is then treated
+  as a core boundary everywhere one is required or used: boundary
+  conditions restricted to core boundaries (e.g. {\tt BCMOM=15},
+  {\tt BCPOT=12}), core averages, feedback, {\tt Eirene} core recycling
+  and the particle balance
 \item[CON\_FN]\index{CON\_FN} {\tt character*256 array of length NS * NBC}, list of files for specifying the profile for {\tt BCCON = 28} and {\tt 30} or {\tt BCMOM = 19}. The format is a plain text file in which the first line is the number of data points and then two columns with information about the coordinate (in $m$) and the profile value. The number of data values is unrelated with the number of grid elements as the profile is interpolated to the boundary.
 \item[MOM\_FN]\index{MOM\_FN} {\tt character*256 array of length NS * NBC}, list of files for specifying the profile for {\tt BCMOM = 18}, {\tt 19}, or {\tt 21}. Same format as {\tt CON\_FN}.
 \item[ENE\_FN]\index{ENE\_FN} {\tt character*256 array of length NBC}, list of files for specifying the profile for {\tt BCENE = 23}. Same format as {\tt CON\_FN}.
