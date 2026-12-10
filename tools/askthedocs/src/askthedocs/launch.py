@@ -487,27 +487,47 @@ def _open_page(record: dict, static: Path | None, *,
     port = record["port"]
     host = socket.gethostname()
     forward = f"ssh -N -L {port}:127.0.0.1:{port} {host}"
+    ign_url = runtime.ign_url(record)
     if browser is False or (browser is None and _is_ssh_session()):
         if browser is False:
-            print("browser launch skipped (--no-browser). Open this "
-                  "address in a browser (from another machine, forward "
-                  "the port first):")
+            print("browser launch skipped (--no-browser).")
+            print("Open this address in a web browser on this machine:")
+            print(f"  {ign_url}")
+            print("Or, to view from YOUR local machine over SSH:")
+            print("  1. In a terminal on YOUR local machine, forward the port")
+            print(f"     (replace '{host}' with your SSH login/host alias "
+                  "if needed):")
+            print(f"       {forward}")
+            print("  2. In a web browser on YOUR local machine, open the "
+                  "URL above.")
         else:
-            print("SSH session detected: no browser was started on this "
-                  "host. Forward the port from your machine and open "
-                  "this address:")
-        print(f"  {forward}")
-        print(f"  {runtime.ign_url(record)}")
+            print("SSH session detected: no browser was started on this host.")
+            print("To view in a web browser on YOUR local machine:")
+            print("  1. In a terminal on YOUR local machine, forward the port")
+            print(f"     (replace '{host}' with your SSH login/host alias "
+                  "if needed):")
+            print(f"       {forward}")
+            print("  2. In a web browser on YOUR local machine, open:")
+            print(f"       {ign_url}")
+            print("(Or, if you have X11/VNC on this host: "
+                  "askthedocs open --browser")
+            print(" — if no default browser is configured, run: "
+                  "env BROWSER=firefox askthedocs open --browser)")
         return 0
-    if open_browser(runtime.ign_url(record)):
+    if open_browser(ign_url):
         print(f"open: {url}")
     else:
-        print("no browser could be opened on this computer. Open "
-              "this address in a browser that reaches this "
-              "computer (from another machine, an ssh port "
-              "forward does it):")
-        print(f"  {forward}")
-        print(f"  {runtime.ign_url(record)}")
+        print("no browser could be opened on this computer.")
+        print("Open this address in a web browser on this machine "
+              "(or run: env BROWSER=firefox askthedocs open --browser):")
+        print(f"  {ign_url}")
+        print("Or, to view from YOUR local machine over SSH:")
+        print("  1. In a terminal on YOUR local machine, forward the port")
+        print(f"     (replace '{host}' with your SSH login/host alias "
+              "if needed):")
+        print(f"       {forward}")
+        print("  2. In a web browser on YOUR local machine, open the "
+              "URL above.")
     return 0
 
 

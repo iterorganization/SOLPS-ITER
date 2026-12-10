@@ -720,15 +720,16 @@ def test_catalog_build_and_open_honor_the_home_redirect(
     built site, all off the per-user share; `catalog open` follows the
     same root, and with neither given the default share stands
     untouched."""
-    import webbrowser
     monkeypatch.setenv(floor.REPOS_ENV, str(checkout_factory()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
     monkeypatch.delenv("SOLPS_READER_HOME", raising=False)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DISPLAY", ":0")
     opened = []
-    monkeypatch.setattr(webbrowser, "open",
-                        lambda uri: opened.append(uri) or True)
+    monkeypatch.setattr(cli, "_open_catalog_browser",
+                        lambda path: opened.append(path) or True)
     cat = _catalog_copy(tmp_path)
     runs = _synthetic_runs(tmp_path)
     scratch = tmp_path / "scratch-catalog"
@@ -749,7 +750,7 @@ def test_catalog_build_and_open_honor_the_home_redirect(
     out = capfd.readouterr().out
     assert rc == 0
     assert "opened your built catalog site" in out
-    assert str(scratch) in opened[0]
+    assert str(scratch) in str(opened[0])
 
     # the environment variable moves it for a whole shell, no flag
     envroot = tmp_path / "env-catalog"
@@ -925,15 +926,16 @@ def test_catalog_open_prefers_the_built_site(
         monkeypatch, tmp_path: Path, capfd) -> None:
     """open takes the share-built site first and names it; no site
     anywhere is a named refusal, never a silent nothing."""
-    import webbrowser
     monkeypatch.delenv(floor.REPOS_ENV, raising=False)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     (tmp_path / "home").mkdir(exist_ok=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DISPLAY", ":0")
-    opened: list[str] = []
-    monkeypatch.setattr(webbrowser, "open",
-                        lambda uri: opened.append(uri) or True)
+    opened: list[Path] = []
+    monkeypatch.setattr(cli, "_open_catalog_browser",
+                        lambda path: opened.append(path) or True)
 
     assert cli.main(["catalog", "open"]) == 2   # nothing built yet
     err = capfd.readouterr().err
@@ -947,41 +949,117 @@ def test_catalog_open_prefers_the_built_site(
     assert cli.main(["catalog", "open"]) == 0
     out = capfd.readouterr().out
     assert "opened your built catalog site" in out
-    assert opened and opened[0].startswith("file://")
+    assert opened == [site]
 
 
 def test_catalog_open_honest_on_headless_linux_and_browser_false(
         monkeypatch, tmp_path: Path, capfd) -> None:
-    import webbrowser
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
+    site = _share_out(tmp_path / "home") / "site" / "index.html"
+    site.parent.mkdir(parents=True)
+    site.write_text("<html></html>", encoding="utf-8")
+
+    # Headless Linux: must not invoke xdg-open, must not claim opened
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.os, "name", "posix")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("BROWSER", raising=False)
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("xdg-open must not run on headless Linux")
+
+    monkeypatch.setattr(cli.subprocess, "run", must_not_run)
+    assert cli.main(["catalog", "open"]) == 0
+    out = capfd.readouterr().out
+    assert "opened your built catalog site" not in out
+    assert str(site) in out
+    assert "no graphical browser" in out
+
+    # Graphical Linux where xdg-open fails (e.g. gio has no default app):
+    # must suppress gio stderr, not claim opened, and print fallback steps.
+    monkeypatch.undo()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
+    monkeypatch.delenv("BROWSER", raising=False)
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.os, "name", "posix")
+    monkeypatch.setenv("DISPLAY", ":0")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake_xdg = bin_dir / "xdg-open"
+    fake_xdg.write_text(
+        "#!/bin/sh\n"
+        "echo \"gio: Failed to find default application\" >&2\n"
+        "exit 4\n",
+        encoding="utf-8",
+    )
+    fake_xdg.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert cli.main(["catalog", "open"]) == 0
+    captured = capfd.readouterr()
+    assert "opened your built catalog site" not in captured.out
+    assert "gio:" not in captured.err
+    assert "gio:" not in captured.out
+    assert str(site) in captured.out
+    assert "no graphical browser" in captured.out
+    assert "env BROWSER=firefox" in captured.out
+    assert "ssh -N -L 8000:127.0.0.1:8000 " in captured.out
+
+    # Explicit $BROWSER overrides broken xdg-open and skips failing entries
+    good = bin_dir / "good-browser"
+    good.write_text("#!/bin/sh\nsleep 0.5\n", encoding="utf-8")
+    good.chmod(0o755)
+    bad = bin_dir / "bad-browser"
+    bad.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    bad.chmod(0o755)
+    monkeypatch.setenv("BROWSER", f"{bad}:{good}")
+    assert cli.main(["catalog", "open"]) == 0
+    out_ok = capfd.readouterr().out
+    assert "opened your built catalog site" in out_ok
+
+
+def test_catalog_open_over_ssh_skips_browser_and_supports_flags(
+        monkeypatch, tmp_path: Path, capfd) -> None:
+    """Over SSH, catalog open skips launching a remote browser and prints
+    clear local-viewing steps; --browser forces launch, --no-browser skips
+    locally too."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     site = _share_out(tmp_path / "home") / "site" / "index.html"
     site.parent.mkdir(parents=True)
     site.write_text("<html></html>", encoding="utf-8")
 
-    # Headless Linux: must not invoke webbrowser.open, must not claim opened
-    monkeypatch.setattr(cli.sys, "platform", "linux")
-    monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-    monkeypatch.delenv("BROWSER", raising=False)
-
-    def must_not_open(uri):
-        raise AssertionError("webbrowser.open must not run on headless Linux")
-
-    monkeypatch.setattr(webbrowser, "open", must_not_open)
+    opened: list[Path] = []
+    monkeypatch.setattr(cli, "_open_catalog_browser",
+                        lambda path: opened.append(path) or True)
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
     assert cli.main(["catalog", "open"]) == 0
+    assert opened == []
     out = capfd.readouterr().out
-    assert "opened your built catalog site" not in out
+    assert "SSH session detected" in out
     assert str(site) in out
-    assert "no graphical browser" in out
+    assert "python3 -m http.server 8000 --bind 127.0.0.1 -d " in out
+    assert "ssh -N -L 8000:127.0.0.1:8000 " in out
+    assert "solps-reader catalog open --browser" in out
 
-    # Graphical session where webbrowser.open returns False
-    monkeypatch.setenv("DISPLAY", ":0")
-    monkeypatch.setattr(webbrowser, "open", lambda uri: False)
-    assert cli.main(["catalog", "open"]) == 0
-    out = capfd.readouterr().out
-    assert "opened your built catalog site" not in out
-    assert str(site) in out
-    assert "no graphical browser" in out
+    # --browser forces launch even inside SSH
+    assert cli.main(["catalog", "open", "--browser"]) == 0
+    assert opened == [site]
+    out_b = capfd.readouterr().out
+    assert "opened your built catalog site" in out_b
+
+    # --no-browser skips locally too
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
+    opened.clear()
+    assert cli.main(["catalog", "open", "--no-browser"]) == 0
+    assert opened == []
+    out_nb = capfd.readouterr().out
+    assert "browser launch skipped (--no-browser)" in out_nb
+    assert str(site) in out_nb
 
 
 def test_record_tree_survives_readonly_home(

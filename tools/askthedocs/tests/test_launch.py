@@ -1529,8 +1529,13 @@ def test_open_over_ssh_skips_browser_and_prints_forward_and_url(
     assert launch.open_cmd() == 0
     assert service.opened == []
     out = capsys.readouterr().out
+    assert "SSH session detected" in out
+    assert "1. In a terminal on YOUR local machine" in out
     assert "ssh -N -L 18405:127.0.0.1:18405 " in out
+    assert "2. In a web browser on YOUR local machine" in out
     assert _ign_address(18405) in out
+    assert "askthedocs open --browser" in out
+    assert "env BROWSER=firefox" in out
 
     # --browser forces browser launch even over SSH
     assert launch.open_cmd(browser=True) == 0

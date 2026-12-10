@@ -72,6 +72,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import socket
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -503,10 +505,20 @@ def _add_catalog_subparser(subparsers: argparse._SubParsersAction) -> None:
         "list", parents=[catalog_home],
         help="the remembered groups in display order, with "
              "their status")
-    commands.add_parser(
+    cat_open = commands.add_parser(
         "open", parents=[catalog_home],
         help="open your built catalog site in a browser (says "
              "how to build one when none is built)")
+    open_browser_group = cat_open.add_mutually_exclusive_group()
+    open_browser_group.add_argument(
+        "--no-browser", action="store_true",
+        help="do not start a browser; print the site path and remote "
+             "viewing instructions instead",
+    )
+    open_browser_group.add_argument(
+        "--browser", action="store_true",
+        help="open a browser even inside an SSH session",
+    )
     compare = commands.add_parser(
         "compare", parents=[catalog_home],
         help="record any two runs as an A/B comparison and rebuild "
@@ -862,24 +874,139 @@ def _run_catalog_recut(parser: argparse.ArgumentParser,
     return recut.recut(tree, None, examples=examples, dry=bool(args.dry))
 
 
-def _run_catalog_open(parser: argparse.ArgumentParser) -> int:
+def _is_ssh_session() -> bool:
+    """True when running inside an SSH login session."""
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+
+
+def _browser_commands(spec: str, target: str) -> list[list[str]]:
+    """Parse a colon-separated $BROWSER specification into argv lists.
+    Each entry may include %s, which *target* replaces; otherwise *target*
+    is appended."""
+    commands: list[list[str]] = []
+    for raw in spec.split(os.pathsep):
+        entry = raw.strip()
+        if not entry:
+            continue
+        try:
+            parts = shlex.split(entry)
+        except ValueError:
+            parts = entry.split()
+        if not parts or "%s" in parts[0]:
+            continue
+        if any("%s" in part for part in parts):
+            cmd = [part.replace("%s", target) for part in parts]
+        else:
+            cmd = [*parts, target]
+        commands.append(cmd)
+    return commands
+
+
+def _launch_detached_browser(commands: list[list[str]]) -> bool:
+    """Start the first launchable command from *commands* detached without
+    waiting for it to exit.  A command that exits non-zero right away is
+    treated as a failed launch and the next entry is tried."""
+    for cmd in commands:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            continue
+        try:
+            rc = proc.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            return True
+        if rc == 0:
+            return True
+    return False
+
+
+def _open_catalog_browser(path: Path) -> bool:
+    """Open *path* in a graphical browser, verifying the launcher exit
+    status and suppressing desktop-bus / gio stderr noise.  Returns False
+    when no graphical session or working opener is available."""
+    browser_spec = os.environ.get("BROWSER", "")
+    is_windows = os.name == "nt" or sys.platform == "win32"
+    if (not is_windows
+            and sys.platform.startswith("linux")
+            and not _browser_commands(browser_spec, "x")
+            and not os.environ.get("DISPLAY")
+            and not os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    try:
+        if is_windows:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return True
+        target = path.resolve().as_uri()
+        if sys.platform == "darwin":
+            done = subprocess.run(["open", target], check=False,
+                                  stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL,
+                                  timeout=15)
+            return done.returncode == 0
+        browser_cmds = _browser_commands(browser_spec, target)
+        if browser_cmds:
+            return _launch_detached_browser(browser_cmds)
+        done = subprocess.run(["xdg-open", target], check=False,
+                              stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                              timeout=15)
+        return done.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _print_catalog_remote_help(share: Path) -> None:
+    """Print clear step-by-step instructions to view a static catalog site
+    from a local machine over SSH (or on a viz node via $BROWSER)."""
+    host = socket.gethostname()
+    site_dir = shlex.quote(str(share.parent))
+    print("To view from YOUR local machine, either copy its site/ folder or:")
+    print("  1. In this terminal, serve the site on loopback:")
+    print(f"       python3 -m http.server 8000 --bind 127.0.0.1 -d {site_dir}")
+    print("  2. In a terminal on YOUR local machine, forward the port")
+    print(f"     (replace '{host}' with your SSH login/host alias if needed):")
+    print(f"       ssh -N -L 8000:127.0.0.1:8000 {host}")
+    print("  3. In a web browser on YOUR local machine, open:")
+    print("       http://127.0.0.1:8000/")
+
+
+def _run_catalog_open(parser: argparse.ArgumentParser, *,
+                      browser: bool | None = None) -> int:
     """Open YOUR built catalog site. Nothing else exists to open: the
     package ships no site. No built site answers with the build
     remedy and the gallery, never a bare error."""
-    import webbrowser
     share = (catalog_sources.sources_path().parent / "out" / "site"
              / "index.html")
     if share.is_file():
-        headless_linux = (
-            sys.platform.startswith("linux")
-            and not os.environ.get("BROWSER")
-            and not os.environ.get("DISPLAY")
-            and not os.environ.get("WAYLAND_DISPLAY")
-        )
-        if headless_linux or not webbrowser.open(share.resolve().as_uri()):
+        if browser is False or (browser is None and _is_ssh_session()):
             print(f"catalog site: {share}")
-            print("no graphical browser is available on this machine; "
-                  "open the path above in a browser that can reach it")
+            if browser is False:
+                print("browser launch skipped (--no-browser).")
+            else:
+                print("SSH session detected: no browser was started on this "
+                      "host.")
+            _print_catalog_remote_help(share)
+            if browser is None:
+                print("(Or, if you have X11/VNC on this host: "
+                      "solps-reader catalog open --browser")
+                print(" — if no default browser is configured, run: "
+                      "env BROWSER=firefox solps-reader catalog open --browser)")
+            return 0
+        if not _open_catalog_browser(share):
+            print(f"catalog site: {share}")
+            print("no graphical browser could be started on this machine; "
+                  "open the path above in a browser that can reach it "
+                  "(if a browser is installed without a default HTML handler, "
+                  "run: env BROWSER=firefox solps-reader catalog open --browser)")
+            _print_catalog_remote_help(share)
             return 0
         print(f"opened your built catalog site: {share}")
         return 0
@@ -2427,7 +2554,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.family == "catalog" and args.command == "compare":
         return _run_catalog_compare(args, parser)
     if args.family == "catalog" and args.command == "open":
-        return _run_catalog_open(parser)
+        browser_opt = (True if args.browser
+                       else False if args.no_browser else None)
+        return _run_catalog_open(parser, browser=browser_opt)
     # the floor gates every analysis command; --version and --help
     # exited inside parse_args already
     _gate_floor()

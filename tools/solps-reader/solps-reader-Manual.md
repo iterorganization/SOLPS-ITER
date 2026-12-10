@@ -794,6 +794,7 @@ solps-reader catalog open
 | `catalog` | yes | the family: the run catalog | `catalog` |
 | `open` | yes | the command: opens your built catalog site in a browser (says how to build one when none is built) | `open` |
 | `--home PATH` | no | where this catalog lives (opens the redirected catalog; same redirect as every catalog verb) | not used |
+| `--browser` / `--no-browser` | no | over SSH (`SSH_CONNECTION` or `SSH_TTY` set), `catalog open` skips launching a browser and prints remote viewing steps unless `--browser` is passed (set `BROWSER=firefox` if no default HTML handler is configured); `--no-browser` skips locally too | not used |
 ```bash
 # worked example: open the built site
 $ .venv/bin/solps-reader catalog open

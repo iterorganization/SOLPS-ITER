@@ -90,6 +90,8 @@ The package ships no pre-built catalog: a catalog is a build product and yours i
 .venv/bin/solps-reader catalog open
 ```
 
+Over SSH (`SSH_CONNECTION` or `SSH_TTY` set), `catalog open` skips launching a browser and prints the built `index.html` path plus local-viewing steps (`--browser` overrides over SSH, with `env BROWSER=firefox ...` if the host has no default HTML handler; `--no-browser` skips locally too).
+
 The public example runs (the Zenodo releases) join the same way: put them under `<home>/runs/examples` when redirected with `--home` or `$SOLPS_READER_HOME`, under `~/.local/share/solps_reader/runs/examples`, or use a SOLPS-ITER checkout whose `runs/examples` folder holds them. The rules are in the manual, under "The catalog in depth". They appear as the fixed last group.
 
 Every value on every page renders from a JSON manifest with an MD5 inventory of its inputs. The catalog check proves that a rebuild of the example runs gives the same files every time.
