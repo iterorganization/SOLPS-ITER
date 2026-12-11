@@ -1,26 +1,28 @@
-#! /bin/csh -f
-if ($?LAST10) then
-  set FILE=run.log.last10
-else
-  if (-s run.log.gz && -s run.log) then
-    if ("`find run.log -newer run.log.gz`" != "") then
-      set FILE=run.log
-    else
-      set FILE=run.log.gz
-    endif
-  else if (-s run.log.gz) then
-    set FILE=run.log.gz
+#!/bin/sh
+# Writes the run log (run.log, run.log.gz, or run.log.last10 if LAST10 is set)
+# to stdout, joining continuation lines starting with '+' in the tallies.
+# POSIX sh rather than csh: csh prints "Broken pipe" when a caller stops
+# reading early (e.g. pipe_run.log | head), sh exits silently.
+if [ -n "${LAST10+x}" ]; then
+  FILE=run.log.last10
+elif [ -s run.log.gz ] && [ -s run.log ]; then
+  if [ -n "$(find run.log -newer run.log.gz)" ]; then
+    FILE=run.log
   else
-    set FILE=run.log
-  endif
-endif
-if (-X zcat) then
-  set ZCAT="zcat --force"
+    FILE=run.log.gz
+  fi
+elif [ -s run.log.gz ]; then
+  FILE=run.log.gz
 else
-  set ZCAT="gzip --decompress --force --stdout"
-endif
-if (`$ZCAT $FILE | sed -e '1,/Start tallies by region/d' -e '/End tallies by region/,$d' | grep -c ^+` == "0") then
-  $ZCAT $FILE
+  FILE=run.log
+fi
+if command -v zcat > /dev/null 2>&1; then
+  ZCAT="zcat --force"
 else
-  $ZCAT $FILE | awk 'NR==1{line=$0}/^[^+]/&&NR>1{print line;line=$0}/^[+]/&&NR>1{line=line $0}'
-endif
+  ZCAT="gzip --decompress --force --stdout"
+fi
+if [ "$($ZCAT "$FILE" | sed -e '1,/Start tallies by region/d' -e '/End tallies by region/,$d' | grep -c '^+')" = "0" ]; then
+  $ZCAT "$FILE"
+else
+  $ZCAT "$FILE" | awk 'NR==1{line=$0}/^[^+]/&&NR>1{print line;line=$0}/^[+]/&&NR>1{line=line $0}'
+fi
