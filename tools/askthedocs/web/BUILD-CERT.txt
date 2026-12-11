@@ -1,0 +1,65 @@
+Certified web build: askthedocs 1.4.0 (the page opened on the
+address with the ign, one message for a page the service refuses,
+the tab that stops reopening its stream, a click on the index
+chip that adopts a running rebuild, and a page that documents a
+switch and leaves the runs to the reader's site; the page has one
+mode and talks to the service)
+============================================================
+
+tree digest (sha256 over the sorted manifest lines "<relpath>  <sha256>"
+of every file under src/askthedocs/web, the packaged copy):
+895c15ad15c554c7
+
+built:    2026-12-04
+node:     v24.11.1
+npm:      11.6.2
+command:  rm -rf web/.svelte-kit web/node_modules/.vite
+          (cd web && npm ci && npm run build:api)
+          python3 web/copy-to-package.py
+cache clear before the build: after big source changes the vite and
+svelte-kit caches must go (stale caches have produced broken builds).
+This is a FULL npm ci rebuild, made twice:
+the two builds and the packaged copy have the same digest.
+
+What this page does:
+- a click on the index status chip opens the page's event stream
+  again and shows the live frame of a running rebuild, also one that
+  a second tab started.
+- the page proves itself to the service. `askthedocs open` opens it
+  on an address that carries the ign; the service answers with a
+  cookie and sends the browser on to the plain address. The page's
+  own reads send nothing extra.
+- one message, with the remedy, when the service refuses the page (a
+  typed address, a bookmark, a tab from before a restart): "This
+  page has no valid ign for this service. Run `askthedocs open` and
+  use the tab it opens." No sign-in panel.
+- the rebuild request from the page carries a second value, the page
+  key, which arrives in the body of the session answer.
+- a tab stops reopening its event stream after three failed tries in
+  a row, so a tab left open does not knock on a stopped service
+  forever.
+- the "service may be unreachable" hint names the idle stop and its
+  remedy: run `askthedocs open`.
+- source links and switch documentation links follow the live commit
+  hashes reported by `/corpus` (falling back to default pins only when
+  unloaded); show-more and citation rank counters separate exact hits
+  from completion suggestions; in-flight searches supersede immediately
+  on typing; citation loads check the active chunk before writing;
+  clipboard copy falls back to a hidden textarea when the Clipboard API
+  is unavailable; and absent legs, skipped sources, and update notices
+  render in the page.
+The rest of the page: one
+Server-Sent Events stream per page, render-on-event with keyed
+per-line spans, static accent-edge chip, zero infinite animations,
+one clock per window.
+
+The packaged copy under src/askthedocs/web is the CERTIFIED client
+shipped in the askthedocs package. It runs with no Node toolchain:
+the service serves it as-is. web/build is untracked toolchain output;
+the copy script above vendors it into the package and fails if the
+two differ by a single byte, and the test suite pins the packaged
+copy to the digest recorded here. Rebuilding from web/ source is
+optional and yours: dependencies are exact-pinned with the committed
+lockfile (npm ci), but a rebuild may differ in bytes from the
+certified artifact; this digest is how you know which one you are
+serving.
