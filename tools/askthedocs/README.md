@@ -57,7 +57,15 @@ To keep the gap visible, every index build (a fresh build, a freshness re-run, t
 
 ## Three ways in
 
-**Web.** Run `.venv/bin/askthedocs open` (or click the icon, if you installed one). The service listens on `127.0.0.1`, on port 18400 or the next free one, and serves the certified client from the install. `askthedocs stop` stops it. It also stops by itself after four hours without use. `open --port N` starts it on another port, and `open --restart` stops the running service and starts a fresh one. Over SSH (`SSH_CONNECTION` or `SSH_TTY` set), `open` starts no browser and prints the address and `ssh -N -L` port-forward command; pass `--no-browser` to do the same locally, or `--browser` to open one over SSH.
+**Web.** Run `.venv/bin/askthedocs open` (or click the icon, if you installed one). The service listens on `127.0.0.1`, on port 18400 or the next free one, and serves the certified client from the install. `askthedocs stop` stops it. It also stops by itself after four hours without use. `open --port N` starts it on another port, and `open --restart` stops the running service and starts a fresh one.
+
+**Opening over SSH / remote hosts.** Over SSH (`SSH_CONNECTION` or `SSH_TTY` set), `askthedocs open` skips launching a browser by default and prints the local URL plus the `ssh -N -L` port-forward command (`--no-browser` does the same locally). To open a browser directly on the remote host (X11/VNC), set `BROWSER` if no default HTML handler is registered and pass `--browser`:
+
+```sh
+env BROWSER=firefox .venv/bin/askthedocs open --browser
+```
+
+Or set `BROWSER` once for your session (`export BROWSER=firefox` in `bash`/`sh`, `setenv BROWSER firefox` in `tcsh`/`csh`) and run `.venv/bin/askthedocs open --browser`.
 
 ![The workbench at rest: the search box, example queries, the day's specimen](assets/landing-rest.png)
 

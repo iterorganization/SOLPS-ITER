@@ -52,6 +52,21 @@ The clone-root environment is the current story and it is provisional: which Pyt
 
 The catalog site needs no server and no network: it is static HTML that works offline. The askthedocs web app starts with a single command, `askthedocs open`. Its desktop icon is an option: `askthedocs setup --icon` installs it. Both packages also run as MCP servers for AI-assisted workflows, with the wiring recipes in their READMEs.
 
+## Opening over SSH
+
+Over SSH (`SSH_CONNECTION` or `SSH_TTY` set), both `solps-reader catalog open` and `askthedocs open` skip launching a browser by default and print the steps for viewing locally.
+
+- **Open a browser on the remote machine (X11/VNC):** pass `--browser`, and set `BROWSER` if the host has no default HTML handler registered (`env` works in both `tcsh`/`csh` and `bash`):
+
+```sh
+env BROWSER=firefox .venv/bin/solps-reader catalog open --browser
+env BROWSER=firefox .venv/bin/askthedocs open --browser
+```
+
+  You can also set `BROWSER` once for the session (`export BROWSER=firefox` in `bash`/`sh`, or `setenv BROWSER firefox` in `tcsh`/`csh`) and then run the `open --browser` commands directly.
+
+- **Open in a browser on your local machine (SSH port-forwarding):** run plain `askthedocs open` (or serve the built catalog directory with `python3 -m http.server`) and follow the printed `ssh -N -L ...` port-forward command in a local terminal. Pass `--no-browser` to print the address without launching a browser locally as well.
+
 ## License
 
 Both packages ship under the EUPL-1.1, Copyright 2026 Alfonso Sacco. Font and runtime notices travel inside the folders they apply to.
