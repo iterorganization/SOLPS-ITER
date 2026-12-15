@@ -96,6 +96,11 @@ endif
 OMP_OPTB = USE_OPENMP=-D_OPENMP SOLPS_OPENMP=yes
 OMP_OPTE = USE_OPENMP=-DUSE_OPENMP SOLPS_OPENMP=yes
 
+# B2.5 on OpenMP threads and Eirene on MPI ranks sharing the same CPUs
+# (targets *_openmp_mpi_alt): B2.5 built with OpenMP and MPI, linked with
+# the coupled Eirene built with MPI only
+ALT_OPTS = SOLPS_OPENMP_MPI_ALT=yes
+
 OPT_NOX = LD_GR="" LD_GKS=""
 
 TOOLSHORT = ${HOST_NAME}.${COMPILER}
@@ -304,6 +309,10 @@ _prereqs.all_mpi_nox       := $(_prereqs.all_nox_mpi)
 _prereqs.all_nox_mpi_openmp    := $(_prereqs.all_nox_openmp_mpi)
 _prereqs.all_openmp_mpi_nox    := $(_prereqs.all_nox_openmp_mpi)
 _prereqs.all_mpi_openmp_nox    := $(_prereqs.all_nox_openmp_mpi)
+_prereqs.solps_openmp_mpi_alt   := $(_prereqs.solps_openmp_mpi) b25eirene_openmp_mpi_alt
+_prereqs.nox_openmp_mpi_alt     := $(_prereqs.nox_openmp_mpi) b25eirene_nox_openmp_mpi_alt
+_prereqs.all_openmp_mpi_alt     := $(_prereqs.all_openmp_mpi) b25eirene_openmp_mpi_alt
+_prereqs.all_nox_openmp_mpi_alt := $(_prereqs.all_nox_openmp_mpi) b25eirene_nox_openmp_mpi_alt
 
 # All composite goals known to this deduplication mechanism
 _composite_goals := solps solps_openmp solps_mpi solps_openmp_mpi solps_mpi_openmp \
@@ -312,6 +321,7 @@ _composite_goals := solps solps_openmp solps_mpi solps_openmp_mpi solps_mpi_open
                     all_nox all_nox_openmp all_nox_mpi all_nox_openmp_mpi \
                     all_openmp_nox all_mpi_nox \
                     all_nox_mpi_openmp all_openmp_mpi_nox all_mpi_openmp_nox
+_composite_goals += solps_openmp_mpi_alt nox_openmp_mpi_alt all_openmp_mpi_alt all_nox_openmp_mpi_alt
 
 _active_composite := $(filter $(_composite_goals),$(MAKECMDGOALS))
 
@@ -349,6 +359,8 @@ endif
         VERSION VERSION_nox help prereqs prereqs_debug prereqs_nox prereqs_nox_debug \
         nox_build nox_build_mpi nox_build_openmp nox_build_openmp_mpi nox_build_mpi_openmp \
         b25_diff_d b25_diff_b b25_tgt b25_adj b25_hess_tgt b25_diff_dd
+.PHONY: solps_openmp_mpi_alt nox_openmp_mpi_alt all_openmp_mpi_alt all_nox_openmp_mpi_alt \
+        b25eirene_openmp_mpi_alt b25eirene_nox_openmp_mpi_alt
 
 DEFAULT: solps
 
@@ -369,6 +381,8 @@ solps_openmp_mpi: divgeo b25eirene_openmp_mpi carre uinp_openmp_mpi triang_mpi a
 
 solps_mpi_openmp: solps_openmp_mpi
 
+solps_openmp_mpi_alt: divgeo b25eirene_openmp_mpi b25eirene_openmp_mpi_alt carre uinp_openmp_mpi triang_mpi amds_openmp_mpi manual
+
 nox: divgeo_nox b25eirene_nox carre_nox uinp_nox triang_nox manual
 
 nox_openmp: divgeo_nox b25eirene_nox_openmp carre_nox uinp_nox_openmp triang_nox manual
@@ -386,6 +400,8 @@ solps_mpi_nox: nox_mpi
 nox_openmp_mpi: divgeo_nox b25eirene_nox_openmp_mpi carre_nox uinp_nox_openmp_mpi triang_nox_mpi manual
 
 nox_mpi_openmp: nox_openmp_mpi
+
+nox_openmp_mpi_alt: divgeo_nox b25eirene_nox_openmp_mpi b25eirene_nox_openmp_mpi_alt carre_nox uinp_nox_openmp_mpi triang_nox_mpi manual
 
 solps_openmp_mpi_nox: nox_openmp_mpi
 
@@ -415,9 +431,13 @@ all_openmp_mpi: divgeo b25_openmp_mpi eirene_openmp_mpi b25eirene_openmp_mpi car
 
 all_mpi_openmp: all_openmp_mpi
 
+all_openmp_mpi_alt: divgeo b25_openmp_mpi eirene_openmp_mpi b25eirene_openmp_mpi b25eirene_openmp_mpi_alt carre uinp_openmp_mpi triang_mpi amds_openmp_mpi manual
+
 all_nox_openmp_mpi: divgeo_nox b25_nox_openmp_mpi eirene_nox_openmp_mpi b25eirene_nox_openmp_mpi carre_nox uinp_nox_openmp_mpi triang_nox_mpi manual
 
 all_nox_mpi_openmp: all_nox_openmp_mpi
+
+all_nox_openmp_mpi_alt: divgeo_nox b25_nox_openmp_mpi eirene_nox_openmp_mpi b25eirene_nox_openmp_mpi b25eirene_nox_openmp_mpi_alt carre_nox uinp_nox_openmp_mpi triang_nox_mpi manual
 
 all_openmp_mpi_nox: all_nox_openmp_mpi
 
@@ -699,6 +719,16 @@ endif
 
 b25eirene_mpi_openmp: b25eirene_openmp_mpi
 
+b25eirene_openmp_mpi_alt: ${NCEXECS}
+ifndef NO_CMAKE
+	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
+	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEM} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
+else
+	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS}
+endif
+	cd modules/B2.5; ${MAKE}  USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS} ${B25_SERIAL}
+	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS}
+
 b25eirene_nox_openmp: ${NCEXECS}
 ifndef NO_CMAKE
 	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp${EXT_DBG}
@@ -776,6 +806,16 @@ endif
 	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} NOPLOT
 
 b25eirene_nox_mpi_openmp: b25eirene_nox_openmp_mpi
+
+b25eirene_nox_openmp_mpi_alt: ${NCEXECS}
+ifndef NO_CMAKE
+	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
+	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEY} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
+else
+	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS} ${OPT_NOX}
+endif
+	cd modules/B2.5; ${MAKE}  USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS} ${B25_SERIAL}
+	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS} NOPLOT
 
 uinp: b25eirene carre
 	+cd modules/Uinp; ${MAKEO}
@@ -998,6 +1038,7 @@ ifeq (,$(findstring ifx,${FC}))
 	cd modules/Uinp;           ${MAKE} listobj ${OMP_OPTB} ${MPI_OPTS}
 	cd modules/Eirene;         ${MAKEF} listobj USE_B25=-DB25_EIRENE ${OMP_OPTE} ${MPI_OPTS}
 	cd modules/B2.5;           ${MAKE} listobj USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS}
+	cd modules/B2.5;           ${MAKE} listobj USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS}
 endif
 	cd modules/Eirene;         ${MAKEF} listobj USE_B25=-DB25_EIRENE USE_IMPGYRO=-DUSE_IMPGYRO
 	cd modules/B2.5;           ${MAKE} listobj USE_EIRENE=-DB25_EIRENE USE_IMPGYRO=-DUSE_IMPGYRO
@@ -1072,6 +1113,7 @@ ifeq (,$(findstring ifx,${FC}))
 	cd modules/Uinp;           ${MAKE} depend ${OMP_OPTB} ${MPI_OPTS}
 	cd modules/Eirene;         ${MAKEF} depend USE_B25=-DB25_EIRENE ${OMP_OPTE} ${MPI_OPTS}
 	cd modules/B2.5;	   ${MAKE} depend USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS}
+	cd modules/B2.5;           ${MAKE} depend USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS}
 endif
 	cd modules/Eirene;         ${MAKEF} depend USE_B25=-DB25_EIRENE USE_IMPGYRO=-DUSE_IMPGYRO
 	cd modules/B2.5;           ${MAKE} depend USE_EIRENE=-DB25_EIRENE USE_IMPGYRO=-DUSE_IMPGYRO
@@ -1212,6 +1254,14 @@ clean_solps_openmp: clean_carre clean_divgeo clean_b25eirene_openmp clean_uinp_o
 clean_solps_openmp_mpi: clean_carre clean_divgeo clean_b25eirene_openmp_mpi clean_uinp_openmp_mpi clean_triang_mpi clean_manual clean_amds
 
 clean_solps_mpi_openmp: clean_solps_openmp_mpi
+
+clean_solps_openmp_mpi_alt: clean_solps_openmp_mpi clean_b25eirene_openmp_mpi_alt
+
+clean_nox_openmp_mpi_alt: clean_nox_openmp_mpi clean_b25eirene_nox_openmp_mpi_alt
+
+clean_all_openmp_mpi_alt: clean_all_openmp_mpi clean_b25eirene_openmp_mpi_alt
+
+clean_all_nox_openmp_mpi_alt: clean_all_nox_openmp_mpi clean_b25eirene_nox_openmp_mpi_alt
 
 clean_build: clean_carre clean_b25eirene clean_uinp clean_triang_nox
 
@@ -1380,6 +1430,13 @@ clean_b25eirene_mpi_openmp: clean_b25eirene_openmp_mpi
 
 clean_b25eirene_nox_mpi_openmp: clean_b25eirene_nox_openmp_mpi
 
+# The coupled MPI Eirene of the *_openmp_mpi_alt targets is cleaned by clean_b25eirene_mpi
+clean_b25eirene_openmp_mpi_alt:
+	cd modules/B2.5;   ${MAKE} clean USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS}
+
+clean_b25eirene_nox_openmp_mpi_alt:
+	cd modules/B2.5;   ${MAKE} clean USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${MPI_OPTS} ${ALT_OPTS} ${OPT_NOX}
+
 clean_b25eirene_nox:
 	cd modules/Eirene; ${MAKEF} clean USE_B25=-DB25_EIRENE ${OPT_NOX}
 	cd modules/B2.5;   ${MAKE} clean USE_EIRENE=-DB25_EIRENE ${OPT_NOX}
@@ -1465,6 +1522,8 @@ help:
 	@echo "      nox_openmp_debug : compile debug version (OpenMP) (no X main codes)"
 	@echo "     all_nox_mpi_debug : compile debug version (MPI) (all no X codes)"
 	@echo "  nox_openmp_mpi_debug : compile debug version (OpenMP+MPI) (no X main codes)"
+	@echo "  solps_openmp_mpi_alt : OpenMP+MPI version, plus B2.5 on OpenMP threads coupled to Eirene"
+	@echo "                         on MPI ranks, on the same CPUs (b2run -a); also all_, nox_, all_nox_"
 	@echo ""
 	@echo "Parallel build: invoke any of the above targets with 'make -j N <target>'"
 	@echo "to share N compilation jobs across modules (recommended).  The legacy form"

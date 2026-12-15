@@ -40,6 +40,12 @@ if ($?SOLPS_OPENMP) then
   set USE_OMP="-t ${OMP_OPTS}"
 endif
 
+# -a of ippsubmit: B2.5 on OpenMP threads, Eirene on MPI processes, same CPUs
+if ("#ALT#" != "") then
+  set USE_OMP=""
+  set USE_MPI=`echo "-a #ALT# -m mpirun "#MPIOPTS# | sed -e 's:-m :-m ''":' -e 's:$:"'':'`
+endif
+
 update_solps_run_status "Using SOLPSTOP = #SOLPSTOP#"
 update_solps_run_status "Started on `hostname` at `date`"
 

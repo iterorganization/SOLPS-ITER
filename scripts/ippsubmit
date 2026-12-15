@@ -31,6 +31,9 @@ set mpi_flag = 0
 set openmp_flag = 0
 set batch_flag = 0
 set manual_nodes_flag = 0
+set alt_flag = 0
+set ALT_CPUS=""
+set ALT_ARG=""
 
 setenv SOLPSTOP "`determine_SOLPSTOP`"
 if ($SOLPSTOP == "") then
@@ -64,6 +67,8 @@ Available options are:
   -c <<JOB_ID>>            job ID of the previous job in a chain submission
   -m <<MPI OPTIONS>>       use the MPI options specified (default serial version)
   -t <<THREADS>>           use OpenMP parallelization with <<THREADS>> threads (default $THREADS)
+  -a <<CPUS>>              on <<CPUS>> CPUs of one node, run B2.5 on <<CPUS>> OpenMP threads
+                           and Eirene on <<CPUS>> MPI processes
   -T <<HOURS>>             number of elapsed hours requested (default $hours)
   -M <<MEM_SIZE>>          memory size per CPU, in GB (default $mem)
   -N <<NODES>>             number of nodes requested (default $NODES)
@@ -205,6 +210,19 @@ EOF
     set openmp_flag = 1
     goto argloop
   endif
+  if ("X${1}X" == "X-aX") then
+    shift
+    set ALT_CPUS=`printf '%s\n' "$1" | sed -n 's/^\([1-9][0-9]*\)$/\1/p'`
+    if ("X${ALT_CPUS}X" == "XX") then
+      echo Error: -a requires a positive number of CPUs, not $1
+      exit 1
+    endif
+    shift
+    set HELP_STRING=\"${ALT_CPUS}\"
+    set LOOP_OPTS="-a ${HELP_STRING} ${LOOP_OPTS}"
+    set alt_flag = 1
+    goto argloop
+  endif
   if ("X${1}X" == "X-NX") then
     shift
     set NODES="$1"
@@ -265,6 +283,30 @@ EOF
     goto argloop
   endif
 
+# -a: B2.5 on THREADS OpenMP threads of MPI rank 0, Eirene on PROCS MPI processes,
+# all on ALT_CPUS CPUs, asked as PROCS tasks of THREADS_TOT CPUs; b2run gets -a ALT_ARG
+if ($alt_flag == 1) then
+  if ($mpi_flag == 0) then
+    set PROCS=$ALT_CPUS
+    set MPIOPTS="-np $ALT_CPUS"
+  endif
+  if ($openmp_flag == 0) set THREADS=$ALT_CPUS
+  set PROCS=`printf '%s\n' "$PROCS" | sed -n 's/^\([1-9][0-9]*\)$/\1/p'`
+  set THREADS=`printf '%s\n' "$THREADS" | sed -n 's/^\([1-9][0-9]*\)$/\1/p'`
+  if ("X${PROCS}X" == "XX" || "X${THREADS}X" == "XX") then
+    echo "Error: with -a, -t needs a number of threads and -m the number of processes as '-np <<PROCS>>'"
+    exit 1
+  endif
+  if ($THREADS > $ALT_CPUS || $PROCS > $ALT_CPUS || ($THREADS < $ALT_CPUS && $PROCS < $ALT_CPUS)) then
+    echo Error: with -a $ALT_CPUS, -t and -m cannot exceed $ALT_CPUS, nor both be lower than $ALT_CPUS
+    exit 1
+  endif
+  @ THREADS_TOT = ( $ALT_CPUS + $PROCS - 1 ) / $PROCS
+  @ PROCS_TOT = $run_number * $PROCS
+  @ CPU_TOT = $run_number * $PROCS * $THREADS_TOT
+  set ALT_ARG="$ALT_CPUS"
+  if ($THREADS < $ALT_CPUS) set ALT_ARG="$ALT_CPUS -t $THREADS"
+else
 if ($mpi_flag == 1) then
   @ PROCS_TOT = $run_number * $PROCS
 endif
@@ -272,6 +314,7 @@ if ($openmp_flag == 1) then
   @ THREADS_TOT = $run_number * $THREADS
 endif
 @ CPU_TOT = $run_number * $PROCS * $THREADS
+endif
 
 set mem_num = `echo $mem | sed 's/[^0-9]*//g'`
 
@@ -280,6 +323,12 @@ if ($mem_num > 10) then
   exit 1
 endif
 
+if ($alt_flag == 1) then
+  echo Asking for B2.5 on $THREADS OpenMP threads and Eirene on $PROCS MPI processes, sharing $ALT_CPUS CPUs, in each of $run_number runs
+  echo Using MPI options: $MPIOPTS
+  echo Total number of CPU requested: $CPU_TOT
+  goto alt_messages_done
+endif
 if ($batch_flag == 0) then
   if ($mpi_flag == 0 && $openmp_flag == 0) then
     echo Asking for serial run
@@ -313,6 +362,7 @@ else if ($batch_flag == 1) then
     echo Total number of CPU requested: $CPU_TOT
   endif
 endif
+alt_messages_done:
 
 if ($manual_nodes_flag == 0) then
   if ($CPU_TOT > 256) then
@@ -323,6 +373,11 @@ else
     echo Error: maximum number of CPUs per node is 256. Request more nodes.
     exit 1
   endif
+endif
+
+if ($alt_flag == 1 && $NODES > 1) then
+  echo Error: -a runs on one node, with at most 256 CPUs in total
+  exit 1
 endif
 
 echo Requested memory per CPU is ${mem}
@@ -365,6 +420,11 @@ else if ($batch_flag == 1) then
   endif
 endif
 
+if ($alt_flag == 1 && "$standalone_arg" == "-s") then
+  echo Error: -a is for coupled B2.5-Eirene runs only
+  exit 1
+endif
+
 if ($compress_suffix == ".gz") then
   echo run.log files will be compressed
 endif
@@ -404,6 +464,13 @@ if($QSUB == "") then
 endif
 
 echo Using submission file template $QSUB
+if ($alt_flag == 1) then
+  grep -q '#ALT#' $QSUB
+  if ($status != 0) then
+    echo Error: the submission file $QSUB does not support -a
+    exit 1
+  endif
+endif
 if ($chain == "unset") then
   echo For loop resubmission following options will be used: $LOOP_OPTS
 else if ($job_count == 1) then
@@ -460,6 +527,7 @@ sed \
   -e 's:#NODES#:'$NODES':g' \
   -e 's:#PROCS#:'$PROCS_PER_NODE':g' \
   -e 's:#THREADS#:'$THREADS_TOT':g' \
+  -e "s:#ALT#:${ALT_ARG}:g" \
   -e 's:#MEM#:'$mem':g' \
   -e 's:#HOURS#:'$hours':g' \
   -e 's:#PART#:'$part':g' \
