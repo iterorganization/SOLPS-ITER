@@ -6,6 +6,8 @@ set JOB_NAME="SOLPS-ITER"
 set PROCS=64
 set NODES=1
 set THREADS=1
+set EIRTHREADS=1
+set EIRTHREADS_ARG=""
 set hours=72
 set mem=64
 set chain="unset"
@@ -57,6 +59,11 @@ Available options are:
   -c <<JOB_ID>>            job ID of the previous job in a chain submission
   -m <<MPI OPTIONS>>       use the MPI options specified (default serial version)
   -t <<THREADS>>           use OpenMP parallelization with <<THREADS>> threads (default $THREADS)
+                           with -m and -t, B2.5 runs on the threads and Eirene on the MPI processes,
+                           in turn on the same CPUs
+  -e <<THREADS>>           with -m and -t, number of OpenMP threads of each Eirene MPI process (default 1)
+                           example: -t 8 -e 4 with 2 MPI processes runs B2.5 on 8 threads and Eirene
+                           on 2 MPI processes with 4 threads each, in turn on the same 8 CPUs
   -T <<HOURS>>             number of elapsed hours requested (default $hours)
   -M <<MEM_SIZE>>          memory size per CPU in GB (default $mem)
   -N <<NODES>>             number of nodes requested (default $NODES)
@@ -184,6 +191,18 @@ EOF
     set HELP_STRING=`echo \"$MPIOPTS\"`
 #    echo $HELP_STRING
     set LOOP_OPTS="-m ${HELP_STRING} ${LOOP_OPTS}"
+    goto argloop
+  endif
+  if ("X${1}X" == "X-eX") then
+    shift
+    set EIRTHREADS=`printf '%s\n' "$1" | sed -n 's/^\([1-9][0-9]*\)$/\1/p'`
+    if ("X${EIRTHREADS}X" == "XX") then
+      echo Error: -e requires a positive number of threads, not $1
+      exit 1
+    endif
+    shift
+    set LOOP_OPTS="-e ${EIRTHREADS} ${LOOP_OPTS}"
+    set EIRTHREADS_ARG=" -e ${EIRTHREADS}"
     goto argloop
   endif
   if ("X${1}X" == "X-tX") then
@@ -321,6 +340,17 @@ endif
 
 echo $TASKS tasks per node is set to SLURM
 
+if ("$EIRTHREADS_ARG" != "" && (! $?SOLPS_MPI || ! $?SOLPS_OPENMP)) then
+  echo Error: -e needs both -m and -t
+  exit 1
+endif
+# With MPI and OpenMP, B2.5 on the threads and Eirene on the MPI processes use the same CPUs in turn
+set CPUS_TASK = $THREADS
+if ($?SOLPS_MPI && $?SOLPS_OPENMP && "$standalone_arg" == "") then
+  @ CPUS_TASK = ( $THREADS * $NODES + $PROCS - 1 ) / $PROCS
+  if ($CPUS_TASK < $EIRTHREADS) set CPUS_TASK = $EIRTHREADS
+endif
+
 sed \
   -e 's:#PWD#:'$PWD':g' \
   -e 's:#SOLPSTOP#:'$SOLPSTOP':g' \
@@ -330,6 +360,8 @@ sed \
   -e "s:#TASKS#:'$TASKS':g" \
   -e 's:#PROCS#:'$PROCS':g' \
   -e 's:#PROCS_ACTUAL#:'$PROCS_ACTUAL':g' \
+  -e '/--cpus-per-task=/s:#THREADS#:'$CPUS_TASK':g' \
+  -e 's:OMP_OPTS=#THREADS#:OMP_OPTS="'"$THREADS$EIRTHREADS_ARG"'":' \
   -e 's:#THREADS#:'$THREADS':g' \
   -e 's:#MEM#:'${mem}G':g' \
   -e 's:#HOURS#:'$hours':g' \
