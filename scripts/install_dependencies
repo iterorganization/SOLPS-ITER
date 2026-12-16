@@ -2047,6 +2047,63 @@ else if ("$OSTYPE" == "darwin") then
 
 endif
 
+# tools (the Python packages solps-reader and askthedocs): both need
+# Python 3.10 or newer, and the documentation-search index needs a
+# Python whose SQLite includes the FTS5 extension (a compile-time
+# option of SQLite, not a pip package)
+
+echo
+echo "Checking python3: Python 3.10 or newer, and the SQLite FTS5 extension for tools/askthedocs..."
+
+# tcsh's which prints "python3: Command not found." on its standard
+# output when the command is absent: the message goes to /dev/null
+# and the status alone decides
+
+which python3 >& /dev/null
+
+if ( $status == 0 ) then
+
+  python3 -c 'import sys' >& /dev/null
+
+  if ( $status != 0 ) then
+    echo This python3 cannot start. The tools/ packages need a python3
+    echo of 3.10 or newer that runs.
+    echo Point your path at one, or install one.
+    echo See the README file in the tools directory.
+  else
+    python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >& /dev/null
+
+    if ( $status != 0 ) then
+      echo This python3 is older than Python 3.10. The tools/ packages
+      echo need Python 3.10 or newer. SOLPS-ITER itself does not use it.
+      echo See the README file in the tools directory.
+    else
+      python3 -c 'import sqlite3; sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE probe USING fts5(x)")' >& /dev/null
+
+      if ( $status == 0 ) then
+        echo The FTS5 extension is present in this python3.
+        echo tools/askthedocs can build its search index as shipped.
+      else
+        echo This python3 lacks the SQLite FTS5 extension, needed only by
+        echo tools/askthedocs. SOLPS-ITER itself does not use it.
+        echo Remedy without administrator rights, inside the virtual
+        echo environment the tools README creates:
+        echo "    pip install pysqlite3-binary"
+        echo That wheel exists for Linux x86_64, on Python 3.14 and
+        echo older, where it installs automatically with the package.
+        echo Elsewhere, and on Python 3.15 and newer, use a Python
+        echo built with FTS5.
+      endif
+    endif
+  endif
+
+else
+
+  echo python3 not found. The tools/ packages need Python
+  echo 3.10 or newer. See the README file in the tools directory.
+
+endif
+
 if ( $?MISSING_DEPENDENCY && "$MISSING_DEPENDENCY" == "1" ) then
 
   echo
