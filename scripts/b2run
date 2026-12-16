@@ -301,6 +301,8 @@ argloop:
     # Threads of B2.5 sleep (after a short spin) while Eirene runs
     if ($?OMP_WAIT_POLICY) unsetenv OMP_WAIT_POLICY
     # No binding of the MPI processes: the threads of rank 0 run on the CPUs of the other ranks
+    # (nor by Intel OpenMP, with compact all processes would share the first CPU)
+    setenv KMP_AFFINITY noverbose,none
     if (! $?SLURM_CPU_BIND) setenv SLURM_CPU_BIND none
     if (! $?I_MPI_PIN) setenv I_MPI_PIN off
     if (! $?OMPI_MCA_hwloc_base_binding_policy) setenv OMPI_MCA_hwloc_base_binding_policy none
