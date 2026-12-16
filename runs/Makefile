@@ -76,6 +76,17 @@ EDBOBJ = ${SOLPSTOP}/modules/Eirene/builds/couple_SOLPS-ITER.${HOST_NAME}.${COMP
 ifneq (${DBX},totalview)
 INC = -I ${DBGOBJ} -I ${EDBOBJ}
 endif
+# b2run -m -t without -e: b2mn.exe with the Eirene built with MPI only
+ifdef SOLPS_EIRENE_MPI
+ifeq (${MNEXE},b2mn)
+MNEXE = eirene_mpi/b2mn
+ifneq ($(filter b2mn.prt,${MAKECMDGOALS}),)
+ifeq ($(wildcard ${B2OBJ}/eirene_mpi/b2mn.exe),)
+$(error ${B2OBJ}/eirene_mpi/b2mn.exe is missing, run gmake b25eirene_openmp_mpi in ${SOLPSTOP})
+endif
+endif
+endif
+endif
 else
 B2OBJ = ${SOLPSTOP}/modules/B2.5/builds/standalone.${HOST_NAME}.${COMPILER}${EXT_OPENMP}${EXT_MPI}${EXT_IMPGYRO}${EXT_DIFF}${EXT_DEBUG}
 DBGOBJ = ${SOLPSTOP}/modules/B2.5/builds/standalone.${HOST_NAME}.${COMPILER}${EXT_OPENMP}${EXT_MPI}${EXT_IMPGYRO}${EXT_DIFF}.debug

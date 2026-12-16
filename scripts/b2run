@@ -67,9 +67,9 @@ argloop:
     echo ' -s: request a B2.5 stand-alone run. No Eirene input file required then.'
     echo ' -t <number-of-threads> : request an OpenMP run with <number-of-threads> threads'
     echo '     With -m and -t, B2.5 runs on the threads and Eirene on the MPI processes, in turn on the same CPUs.'
-    echo ' -e <number-of-threads> : with -m and -t, number of OpenMP threads of each Eirene MPI process (default 1)'
+    echo ' -e <number-of-threads> : with -m and -t, number of OpenMP threads of each Eirene MPI process'
     echo '     Example: -m "mpiexec -np 2" -t 8 -e 4 runs B2.5 on 8 threads and Eirene on 2 MPI processes with 4 threads each,'
-    echo '     in turn on the same 8 CPUs. Without -e, Eirene would run on 2 MPI processes with 1 thread each.'
+    echo '     in turn on the same 8 CPUs. Without -e, Eirene runs with MPI only (built without OpenMP).'
     echo ' -tgt: request a B2.5 run with tangent differentiated executable'
     echo ' -adj: request a B2.5 run with adjoint differentiated executable'
     echo ' -opt_tgt: request a B2.5 parameter optimization with tangent differentiated executable'
@@ -298,6 +298,12 @@ argloop:
   endif
   # OpenMP with MPI: B2.5 on the threads of MPI rank 0, Eirene on all MPI ranks, in turn on the same CPUs
   if ($?SOLPS_OPENMP && $?SOLPS_MPI && ! $?STAND_ALONE) then
+    # Eirene built with MPI only, with -e the one built with OpenMP and MPI
+    if ($?eirene_threads) then
+      unsetenv SOLPS_EIRENE_MPI
+    else
+      setenv SOLPS_EIRENE_MPI yes
+    endif
     # Threads of B2.5 sleep (after a short spin) while Eirene runs
     if ($?OMP_WAIT_POLICY) unsetenv OMP_WAIT_POLICY
     # No binding of the MPI processes: the threads of rank 0 run on the CPUs of the other ranks
@@ -307,6 +313,14 @@ argloop:
     if (! $?I_MPI_PIN) setenv I_MPI_PIN off
     if (! $?OMPI_MCA_hwloc_base_binding_policy) setenv OMPI_MCA_hwloc_base_binding_policy none
     if (! $?PRTE_MCA_hwloc_default_binding_policy) setenv PRTE_MCA_hwloc_default_binding_policy none
+    # In a Slurm job, with Eirene built with MPI only: each MPI process on a core of its own
+    if ($?SLURM_JOB_ID && ! $?eirene_threads && ! $?SOLPS_DEBUG) then
+      set job_tasks=0
+      set job_cpus=0
+      if ($?SLURM_NTASKS) set job_tasks=$SLURM_NTASKS
+      if ($?SLURM_CPUS_ON_NODE) set job_cpus=$SLURM_CPUS_ON_NODE
+      set TIME="$TIME $SOLPSTOP/scripts/bind_mpi_cores $job_tasks $job_cpus"
+    endif
   endif
   if ("X${b2ex}X" == "XX") then
     if ("X${argv}X" == "XX") then
@@ -324,6 +338,7 @@ argloop:
   set make_status = $status
   unsetenv STAND_ALONE
   unsetenv B2FSTATE_ONLY
+  unsetenv SOLPS_EIRENE_MPI
   if ($?MPI_SET)    source $SOLPSTOP/SETUP/nompi
   if ($?DEBUG_SET)  source $SOLPSTOP/SETUP/nodebug
   if ($?OPENMP_SET) source $SOLPSTOP/SETUP/noopenmp

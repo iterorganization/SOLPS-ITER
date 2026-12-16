@@ -24,7 +24,7 @@ Available options are:
   -m <<PROCS>>    use MPI parallelization with <<PROCS>> processors
   -t <<THREADS>>  use OpenMP parallelization with <<THREADS>> threads
                   with -m and -t, B2.5 runs on the threads and Eirene on the processors, in turn
-  -e <<THREADS>>  with -m and -t, number of OpenMP threads of each Eirene processor (default 1)
+  -e <<THREADS>>  with -m and -t, number of OpenMP threads of each Eirene processor (default: MPI only)
                   example: -m 2 -t 8 -e 4 runs B2.5 on 8 threads and Eirene on 2 processors with 4 threads each
 
 EOF

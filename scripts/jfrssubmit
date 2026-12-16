@@ -60,7 +60,7 @@ Available options are:
   -t <<THREADS>>           use OpenMP parallelization with <<THREADS>> threads (default $THREADS)
                            with -m and -t, B2.5 runs on the threads and Eirene on the MPI processes,
                            in turn on the same CPUs
-  -e <<THREADS>>           with -m and -t, number of OpenMP threads of each Eirene MPI process (default 1)
+  -e <<THREADS>>           with -m and -t, number of OpenMP threads of each Eirene MPI process (default: MPI only)
                            example: -t 8 -e 4 with 2 MPI processes runs B2.5 on 8 threads and Eirene
                            on 2 MPI processes with 4 threads each, in turn on the same 8 CPUs
   -T <<HOURS>>             number of elapsed hours requested (default $hours)

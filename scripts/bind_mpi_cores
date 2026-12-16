@@ -1,0 +1,92 @@
+#!/bin/sh
+# bind_mpi_cores <MPI tasks of the job> <CPUs of the job on the node> <program> [<arguments>]
+#
+# Used by b2run in OpenMP+MPI runs inside a Slurm job, started once per MPI process.
+# Eirene divides its work by the measured speed of each MPI process. Without a fixed core,
+# some processes share a core in each call and all the others wait for them. So:
+#  - each MPI process runs on a core of its own;
+#  - the OpenMP threads of process 0 (B2.5) are spread over all cores, its main thread
+#    stays on the core of process 0. The other processes sleep while B2.5 runs.
+# Nothing is bound if the job does not have a core for each process.
+
+job_tasks=$1
+job_cpus=$2
+shift 2
+
+# Number of this process and of all processes, in the run and on this node
+if [ -n "$OMPI_COMM_WORLD_LOCAL_RANK" ] ; then
+  rank=$OMPI_COMM_WORLD_RANK ; size=$OMPI_COMM_WORLD_SIZE
+  node_rank=$OMPI_COMM_WORLD_LOCAL_RANK ; node_size=$OMPI_COMM_WORLD_LOCAL_SIZE
+elif [ -n "$MPI_LOCALRANKID" ] ; then
+  rank=$PMI_RANK ; size=$PMI_SIZE
+  node_rank=$MPI_LOCALRANKID ; node_size=$MPI_LOCALNRANKS
+elif [ "`cat /proc/$PPID/comm 2>/dev/null`" = slurmstepd ] ; then
+  rank=$SLURM_PROCID ; size=$SLURM_STEP_NUM_TASKS
+  node_rank=$SLURM_LOCALID
+  # largest number in a list as 64(x2),32
+  node_size=`echo "$SLURM_STEP_TASKS_PER_NODE" | tr ',' '\n' | sed 's/(.*//' | sort -n | tail -n 1`
+else
+  rank= ; size= ; node_rank= ; node_size=
+fi
+
+reason=
+for n in "$job_tasks" "$job_cpus" "$rank" "$size" "$node_rank" "$node_size" ; do
+  case "$n" in
+    ''|*[!0-9]*) reason="number of processes or CPUs unknown" ;;
+  esac
+done
+if [ -z "$reason" ] && [ `expr 2 \* $size` -le $job_tasks ] ; then
+  reason="the job has $job_tasks tasks, other runs may use the same cores"
+fi
+
+if [ -z "$reason" ] ; then
+  # Allowed cores, one per line with all their CPUs; first line: 1 if the job is confined to its CPUs
+  cores=`( grep Cpus_allowed_list: /proc/self/status ; lscpu -p=CPU,CORE ) 2>/dev/null | awk -v job_cpus=$job_cpus '
+    /^Cpus_allowed_list:/ {
+      n = split($2, part, ",")
+      for (i = 1; i <= n; i++) {
+        m = split(part[i], lim, "-")
+        for (cpu = lim[1] + 0; cpu <= lim[m] + 0; cpu++) allowed[cpu] = 1
+      }
+      next
+    }
+    /^[0-9]/ {
+      split($1, id, ",")
+      all_cpus++
+      if (! (id[2] in seen)) { seen[id[2]] = 1 ; all_cores++ }
+      if (! (id[1] in allowed)) next
+      used++
+      if (id[2] in list) list[id[2]] = list[id[2]] "," id[1]
+      else { list[id[2]] = id[1] ; order[++ncore] = id[2] }
+    }
+    END {
+      print (used < all_cpus || job_cpus == all_cpus || job_cpus == all_cores) ? 1 : 0
+      for (i = 1; i <= ncore; i++) print list[order[i]]
+    }'`
+  confined=`echo "$cores" | sed -n 1p`
+  cores=`echo "$cores" | sed 1d`
+  ncores=`echo "$cores" | grep -c '[0-9]'`
+  if [ $ncores -lt $node_size ] ; then
+    reason="$ncores cores for $node_size processes"
+  elif [ "$confined" != 1 ] ; then
+    reason="other jobs may use the same cores"
+  elif ! taskset -c `echo "$cores" | sed -n 1p` true >/dev/null 2>&1 ; then
+    reason="taskset does not work"
+  fi
+fi
+
+if [ -n "$reason" ] ; then
+  [ "${rank:-0}" = 0 ] && echo "MPI processes not bound to cores: $reason"
+  exec "$@"
+fi
+
+if [ $rank = 0 ] ; then
+  echo "MPI processes bound to one core each"
+  # One place per core, the first one is that of process 0
+  OMP_PLACES=`echo "$cores" | sed 's/.*/{&}/' | tr '\n' ',' | sed 's/,$//'`
+  OMP_PROC_BIND=spread
+  export OMP_PLACES OMP_PROC_BIND
+  unset KMP_AFFINITY
+  exec "$@"
+fi
+exec taskset -c `echo "$cores" | sed -n "$(expr $node_rank + 1)p"` "$@"
