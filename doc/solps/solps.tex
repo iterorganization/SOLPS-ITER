@@ -6220,6 +6220,7 @@ where {\tt case} is the name of the just saved case (without the
 files named {\tt dg.*} in the {\tt Carre} run directory.
 
 The {\tt lns} script establishes a series of symbolic links from the {\tt DivGeo} output files to some files with standardized names on which other parts of the workflow rely. It also copies the {\tt case.trg} target and {\tt case.str} structure description files to the {\tt \$\{DGSONNETMASK\}} directory (with default value {\tt \$\{DG\}/device/\$\{DEVICE\}} or {\tt \$\{DG\}/device/\allowbreak \$\{DEVICE\}/\$\{USER\}} for central installation).
+All these links use relative paths: those in the current directory point to the case files themselves, and those in {\tt \$\{DGSONNETMASK\}} ({\tt struct.snn}, {\tt targets.snn} and {\tt equilibr.snn}) point to the copies made there, so both directories can be moved or copied without breaking the links.
 
 Then you will probably want to generate the grid --- this is described
 in the next chapter.  After the grid has been created, you can import
