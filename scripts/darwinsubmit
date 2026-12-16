@@ -24,7 +24,8 @@ Available options are:
   -m <<PROCS>>    use MPI parallelization with <<PROCS>> processors
   -t <<THREADS>>  use OpenMP parallelization with <<THREADS>> threads
                   with -m and -t, B2.5 runs on the threads and Eirene on the processors, in turn
-  -e              with -m and -t, run each Eirene processor on <<THREADS>> threads too (default: 1 thread)
+  -e <<THREADS>>  with -m and -t, number of OpenMP threads of each Eirene processor (default 1)
+                  example: -m 2 -t 8 -e 4 runs B2.5 on 8 threads and Eirene on 2 processors with 4 threads each
 
 EOF
     exit
@@ -54,8 +55,9 @@ EOF
     goto argloop
   endif
   if ("X${1}X" == "X-eX") then
-    echo Asking for Eirene on MPI processors and OpenMP threads
-    set PAR_STRING = "$PAR_STRING -e"
+    shift
+    echo Asking for $1 OpenMP threads for each Eirene processor
+    set PAR_STRING = "$PAR_STRING -e $1"
     shift
     goto argloop
   endif

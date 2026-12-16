@@ -67,7 +67,9 @@ argloop:
     echo ' -s: request a B2.5 stand-alone run. No Eirene input file required then.'
     echo ' -t <number-of-threads> : request an OpenMP run with <number-of-threads> threads'
     echo '     With -m and -t, B2.5 runs on the threads and Eirene on the MPI processes, in turn on the same CPUs.'
-    echo ' -e : with -m and -t, runs each Eirene MPI process on the number of threads of -t too (default: 1 thread)'
+    echo ' -e <number-of-threads> : with -m and -t, number of OpenMP threads of each Eirene MPI process (default 1)'
+    echo '     Example: -m "mpiexec -np 2" -t 8 -e 4 runs B2.5 on 8 threads and Eirene on 2 MPI processes with 4 threads each,'
+    echo '     in turn on the same 8 CPUs. Without -e, Eirene would run on 2 MPI processes with 1 thread each.'
     echo ' -tgt: request a B2.5 run with tangent differentiated executable'
     echo ' -adj: request a B2.5 run with adjoint differentiated executable'
     echo ' -opt_tgt: request a B2.5 parameter optimization with tangent differentiated executable'
@@ -231,7 +233,8 @@ argloop:
     goto argloop
   endif
   if ("X${1}X" == "X-eX") then
-    set eirene_threads=yes
+    shift
+    set eirene_threads="$1"
     shift
     goto argloop
   endif
@@ -287,7 +290,11 @@ argloop:
       echo 'ERROR: -e needs both -m and -t.'
       exit 1
     endif
-    setenv EIRENE_NUM_THREADS "$OMP_NUM_THREADS"
+    if (`printf '%s\n' "$eirene_threads" | grep -c '^[1-9][0-9]*$'` == 0) then
+      echo "ERROR: -e requires a positive number of threads, not $eirene_threads."
+      exit 1
+    endif
+    setenv EIRENE_NUM_THREADS "$eirene_threads"
   endif
   # OpenMP with MPI: B2.5 on the threads of MPI rank 0, Eirene on all MPI ranks, in turn on the same CPUs
   if ($?SOLPS_OPENMP && $?SOLPS_MPI && ! $?STAND_ALONE) then

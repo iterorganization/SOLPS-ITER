@@ -67,8 +67,9 @@ Available options are:
   -t <<THREADS>>           use OpenMP parallelization with <<THREADS>> threads (default $THREADS)
                            with -m and -t, B2.5 runs on the threads and Eirene on the MPI processes,
                            in turn on the same CPUs
-  -e                       with -m and -t, run each Eirene MPI process on <<THREADS>> threads too
-                           (default: 1 thread)
+  -e <<THREADS>>           with -m and -t, number of OpenMP threads of each Eirene MPI process (default 1)
+                           example: -m "-np 2" -t 8 -e 4 runs B2.5 on 8 threads and Eirene on 2 MPI processes
+                           with 4 threads each, in turn on the same 8 CPUs
   -T <<HOURS>>             number of elapsed hours requested (default $hours)
   -M <<MEM_SIZE>>          memory size per CPU, in GB (default $mem)
   -N <<NODES>>             number of nodes requested (default $NODES)
@@ -212,8 +213,14 @@ EOF
   endif
   if ("X${1}X" == "X-eX") then
     shift
-    set LOOP_OPTS="-e ${LOOP_OPTS}"
-    set EIRTHREADS_ARG=" -e"
+    set EIRTHREADS=`printf '%s\n' "$1" | sed -n 's/^\([1-9][0-9]*\)$/\1/p'`
+    if ("X${EIRTHREADS}X" == "XX") then
+      echo Error: -e requires a positive number of threads, not $1
+      exit 1
+    endif
+    shift
+    set LOOP_OPTS="-e ${EIRTHREADS} ${LOOP_OPTS}"
+    set EIRTHREADS_ARG=" -e ${EIRTHREADS}"
     goto argloop
   endif
   if ("X${1}X" == "X-NX") then
@@ -292,7 +299,9 @@ set CPUS_TASK = $THREADS_TOT
 if ($mpi_flag == 1 && $openmp_flag == 1 && "$standalone_arg" == "") then
   set THREADS_TOT = $THREADS
   @ CPUS_TASK = ( $THREADS * $NODES + $PROCS - 1 ) / $PROCS
-  if ("$EIRTHREADS_ARG" != "") set CPUS_TASK = $THREADS
+  if ("$EIRTHREADS_ARG" != "") then
+    if ($CPUS_TASK < $EIRTHREADS) set CPUS_TASK = $EIRTHREADS
+  endif
   @ CPU_TOT = $run_number * $PROCS * $CPUS_TASK
 endif
 
