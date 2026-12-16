@@ -124,7 +124,11 @@ target_xd = B2SXDR
 target_rd = b2rd.prt
 target_ual = b2_ual_write.prt
 target_rew = b2_ual_rewrite.prt
+ifdef STAND_ALONE
+target_us = b2us.prt b2fstati_us b2fgmtry_us
+else
 target_us = b2us.prt b2fstati_us b2fgmtry_us triangle.coordinates triangle.elements triangle.neighbors
+endif
 
 scandir := $(shell cd .. ; pwd)
 projdir := $(shell cd ../.. ; pwd)
@@ -733,26 +737,29 @@ $(target_us) : b2fstati b2fgmtry b2fpardf b2mn.dat
 	rm -rf b2us.exe.dir >& /dev/null ; mkdir b2us.exe.dir ; cp $^ b2us.exe.dir
 	rm -f $(target_us)
 	[ -e b2faveri_us ] && rm -f b2faveri_us || echo > /dev/null
+ifndef STAND_ALONE
 	[ -e input.dat.us ] && rm -f input.dat.us || echo > /dev/null
+endif
 	[ -e b2us.user.parameters ] && rm -f b2us.user.parameters || echo > /dev/null
 	[ -e b2us.regions.parameters ] && rm -f b2us.regions.parameters || echo > /dev/null
 	[ -e b2us.boundary.parameters ] && rm -f b2us.boundary.parameters || echo > /dev/null
 	[ -e b2us.neutrals.parameters ] && rm -f b2us.neutrals.parameters || echo > /dev/null
 	[ -e b2us.feedback_control.parameters ] && rm -f b2us.feedback_control.parameters || echo > /dev/null
 	[ -e b2us.midplane.parameters ] && rm -f b2us.midplane.parameters || echo > /dev/null
+ifndef STAND_ALONE
 	[ -s ${fort_lc}33 ] || ( [ -s $(baserundir)/${fort_lc}33 ] && ln -sf $(baserundir)/${fort_lc}33 . || ( [ -s $(triangdir)/${fort_lc}33 ] && ln -sf $(triangdir)/${fort_lc}33 . || echo > /dev/null ) )
 	[ -s ${fort_lc}34 ] || ( [ -s $(baserundir)/${fort_lc}34 ] && ln -sf $(baserundir)/${fort_lc}34 . || ( [ -s $(triangdir)/${fort_lc}34 ] && ln -sf $(triangdir)/${fort_lc}34 . || echo > /dev/null ) )
 	[ -s ${fort_lc}35 ] || ( [ -s $(baserundir)/${fort_lc}35 ] && ln -sf $(baserundir)/${fort_lc}35 . || ( [ -s $(triangdir)/${fort_lc}35 ] && ln -sf $(triangdir)/${fort_lc}35 . || echo > /dev/null ) )
-ifndef STAND_ALONE
 	[ -s input.dat ] || ( [ -s $(baserundir)/input.dat ] && ln -sf $(baserundir)/input.dat . || echo > /dev/null )
-endif
 	cd b2us.exe.dir ; \
 	[ -s ../${fort_lc}33 ] && cp -p ../${fort_lc}33 . || echo > /dev/null ; \
 	[ -s ../${fort_lc}34 ] && cp -p ../${fort_lc}34 . || echo > /dev/null ; \
 	[ -s ../${fort_lc}35 ] && cp -p ../${fort_lc}35 . || echo > /dev/null ; \
-	$(if $(STAND_ALONE),echo > /dev/null,[ -s ../input.dat ] && cp -p ../input.dat . || echo > /dev/null) ; \
-	[ -s ../b2faveri ] && cp -p ../b2faveri . || echo > /dev/null
+	[ -s ../input.dat ] && cp -p ../input.dat . || echo > /dev/null
+endif
+	cd b2us.exe.dir ; [ -s ../b2faveri ] && cp -p ../b2faveri . || echo > /dev/null
 	cd b2us.exe.dir ; ${TIME} ${B2OBJ}/b2us.exe ${RUN_OPTIONS} && { mv $(target_us) .. ; [ -e b2faveri_us ] && mv b2faveri_us .. ; [ -e input.dat.us ] && mv input.dat.us .. ; [ -e b2us.user.parameters ] && mv b2us.user.parameters .. ; [ -e b2us.regions.parameters ] && mv b2us.regions.parameters .. ; [ -e b2us.boundary.parameters ] && mv b2us.boundary.parameters .. ; [ -e b2us.neutrals.parameters ] && mv b2us.neutrals.parameters .. ; [ -e b2us.feedback_control.parameters ] && mv b2us.feedback_control.parameters .. ; [ -e b2us.midplane.parameters ] && mv b2us.midplane.parameters .. ; rm -f $(notdir $^) b2faveri >& /dev/null ; }
+ifndef STAND_ALONE
 	[ -e b2us.exe.dir/${fort_lc}33 ] && rm b2us.exe.dir/${fort_lc}33 || echo > /dev/null ; \
 	[ -e b2us.exe.dir/${fort_lc}34 ] && rm b2us.exe.dir/${fort_lc}34 || echo > /dev/null ; \
 	[ -e b2us.exe.dir/${fort_lc}35 ] && rm b2us.exe.dir/${fort_lc}35 || echo > /dev/null ; \
@@ -761,6 +768,7 @@ endif
 	[ -s b2us.exe.dir/eirene_block3.dat  ] && mv b2us.exe.dir/eirene_block3.dat  . || echo > /dev/null ; \
 	[ -s b2us.exe.dir/eirene_block14.dat ] && mv b2us.exe.dir/eirene_block14.dat . || echo > /dev/null ; \
 	[ -s b2us.exe.dir/input.dat.us ] && mv b2us.exe.dir/input.dat.us . || echo > /dev/null
+endif
 	[ -e b2us.exe.dir/bound.out ] && [ ! -s b2us.exe.dir/bound.out ] && rm b2us.exe.dir/bound.out || echo > /dev/null ; \
 	[ -e b2us.exe.dir/recyc.out ] && [ ! -s b2us.exe.dir/recyc.out ] && rm b2us.exe.dir/recyc.out || echo > /dev/null
 	-rmdir b2us.exe.dir
