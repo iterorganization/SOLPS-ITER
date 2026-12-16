@@ -54,12 +54,6 @@ if ($?SOLPS_OPENMP) then
   set USE_OMP="-t ${OMP_OPTS}"
 endif
 
-# -a of ippsubmit: B2.5 on OpenMP threads, Eirene on MPI processes, same CPUs
-if ("#ALT#" != "") then
-  set USE_OMP=""
-  set USE_MPI=`echo "-a #ALT# -m mpirun "#MPIOPTS# | sed -e 's:-m :-m ''":' -e 's:$:"'':'`
-endif
-
 if ($?SOLPS_MPI && ! $?SOLPS_OPENMP) then
   if (! $?SLURM_CPU_BIND) setenv SLURM_CPU_BIND none
   if (! $?I_MPI_PIN) setenv I_MPI_PIN off

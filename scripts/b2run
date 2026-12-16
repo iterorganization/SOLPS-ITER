@@ -5,7 +5,6 @@
 ## -s                         run B2.5 applications in stand-alone mode (no Eirene coupling)
 ## -m <mpi-launcher + args>   run mpi-version (example: b2run -m \"mpiexec -np 2\" b2mn)
 ## -d <debugger>              use debugger <debugger>
-## -a <cpus>                  B2.5 on OpenMP threads, Eirene on MPI ranks, same CPUs
 
 # if we are running at JET then do not rely on the automatic feature of searching in ../baserun, instead setup links
 # XPB: not sure this is still needed
@@ -58,9 +57,6 @@ argloop:
     echo 'Launches a SOLPS run'
     echo ' '
     echo 'Optional arguments:'
-    echo ' -a <cpus>: B2.5 on OpenMP threads and Eirene on MPI processes, sharing <cpus> CPUs'
-    echo '     (builds *_openmp_mpi_alt). Without -t and -m both use <cpus>; -t <threads> or'
-    echo '     -m <mpi-launcher + args> lowers one of them, never both, and neither above <cpus>.'
     echo ' -b: for use with b2co to produce a provisional b2fstate file while the main code is running'
     echo ' -d <debugger>: launch run with debugger <debugger> (or with $DBX if <debugger> not specified)'
     echo ' -h: Prints this message'
@@ -70,6 +66,8 @@ argloop:
     echo ' -o <options>: any additional run options'
     echo ' -s: request a B2.5 stand-alone run. No Eirene input file required then.'
     echo ' -t <number-of-threads> : request an OpenMP run with <number-of-threads> threads'
+    echo '     With -m and -t, B2.5 runs on the threads and Eirene on the MPI processes, in turn on the same CPUs.'
+    echo ' -e : with -m and -t, runs each Eirene MPI process on the number of threads of -t too (default: 1 thread)'
     echo ' -tgt: request a B2.5 run with tangent differentiated executable'
     echo ' -adj: request a B2.5 run with adjoint differentiated executable'
     echo ' -opt_tgt: request a B2.5 parameter optimization with tangent differentiated executable'
@@ -230,7 +228,11 @@ argloop:
     else
       set TIME="$TIME $TMPI"
     endif
-    set mpi_launcher="$TMPI"
+    goto argloop
+  endif
+  if ("X${1}X" == "X-eX") then
+    set eirene_threads=yes
+    shift
     goto argloop
   endif
   if ("X${1}X" == "X-tX") then
@@ -240,17 +242,6 @@ argloop:
       set OPENMP_SET=yes
     endif
     set OMP_NUM_THREADS=$1
-    set threads_given=yes
-    shift
-    goto argloop
-  endif
-  if ("X${1}X" == "X-aX") then
-    shift
-    set alt_cpus=`printf '%s\n' "$1" | sed -n 's/^\([1-9][0-9]*\)$/\1/p'`
-    if ("X${alt_cpus}X" == "XX") then
-      echo "ERROR: -a requires a positive number of CPUs, not $1."
-      exit 1
-    endif
     shift
     goto argloop
   endif
@@ -291,57 +282,22 @@ argloop:
     shift
     goto argloop
   endif
-  # -a: B2.5 on OpenMP threads of MPI rank 0, Eirene on all MPI ranks,
-  # the ranks other than 0 sleeping while B2.5 runs (builds *_openmp_mpi_alt)
-  if ($?alt_cpus) then
-    if ($?STAND_ALONE) then
-      echo 'ERROR: -a is for coupled B2.5-Eirene runs only (not with -s).'
+  if ($?eirene_threads) then
+    if (! $?SOLPS_OPENMP || ! $?SOLPS_MPI) then
+      echo 'ERROR: -e needs both -m and -t.'
       exit 1
     endif
-    set alt_threads=$alt_cpus
-    if ($?threads_given) set alt_threads="$OMP_NUM_THREADS"
-    if ($?mpi_launcher) then
-      # number of MPI processes from the launcher options
-      set alt_procs=`printf '%s\n' "$mpi_launcher" | awk '{for (i=1; i<=NF; i++) { if ($i=="-np" || $i=="-n" || $i=="--np" || $i=="-c" || $i=="--ntasks") { print $(i+1); exit } if ($i ~ /^(-np|-n|--np|--ntasks)=/) { sub(/^[^=]*=/, "", $i); print $i; exit } } }'`
-    else
-      set alt_procs=$alt_cpus
-      if (! $?SOLPS_MPI) then
-        source $SOLPSTOP/SETUP/mpi
-        set MPI_SET=yes
-      endif
-      set TMPI="mpiexec -np $alt_procs"
-      if ($?SOLPS_MPIRUN) then
-        if ("X${SOLPS_MPIRUN}X" != "XX") set TMPI="$SOLPS_MPIRUN -np $alt_procs"
-      endif
-      if ("X${TIME}X" == "XtimeX") then
-        set TIME="$TMPI"
-      else
-        set TIME="$TIME $TMPI"
-      endif
-    endif
-    if (`printf '%s %s\n' "$alt_threads" "$alt_procs" | grep -c '^[1-9][0-9]* [1-9][0-9]*$'` == 0) then
-      echo "ERROR: with -a, give -t <threads> and -m <mpi-launcher -np <processes>> as positive numbers."
-      exit 1
-    endif
-    if ($alt_threads > $alt_cpus || $alt_procs > $alt_cpus || ($alt_threads < $alt_cpus && $alt_procs < $alt_cpus)) then
-      echo "ERROR: with -a $alt_cpus, the threads ($alt_threads) and the MPI processes ($alt_procs) cannot exceed $alt_cpus, nor both be fewer."
-      exit 1
-    endif
-    if (! $?SOLPS_OPENMP) then
-      source $SOLPSTOP/SETUP/openmp
-      set OPENMP_SET=yes
-    endif
-    setenv SOLPS_OPENMP_MPI_ALT yes
-    set OMP_NUM_THREADS=$alt_threads
+    setenv EIRENE_NUM_THREADS "$OMP_NUM_THREADS"
+  endif
+  # OpenMP with MPI: B2.5 on the threads of MPI rank 0, Eirene on all MPI ranks, in turn on the same CPUs
+  if ($?SOLPS_OPENMP && $?SOLPS_MPI && ! $?STAND_ALONE) then
     # Threads of B2.5 sleep (after a short spin) while Eirene runs
     if ($?OMP_WAIT_POLICY) unsetenv OMP_WAIT_POLICY
-    # No binding of the MPI processes: the B2.5 threads of rank 0 run on
-    # the CPUs of the other ranks
+    # No binding of the MPI processes: the threads of rank 0 run on the CPUs of the other ranks
     if (! $?SLURM_CPU_BIND) setenv SLURM_CPU_BIND none
     if (! $?I_MPI_PIN) setenv I_MPI_PIN off
     if (! $?OMPI_MCA_hwloc_base_binding_policy) setenv OMPI_MCA_hwloc_base_binding_policy none
     if (! $?PRTE_MCA_hwloc_default_binding_policy) setenv PRTE_MCA_hwloc_default_binding_policy none
-    echo "B2.5 on $alt_threads OpenMP threads, Eirene on $alt_procs MPI processes, $alt_cpus CPUs"
   endif
   if ("X${b2ex}X" == "XX") then
     if ("X${argv}X" == "XX") then
@@ -362,5 +318,4 @@ argloop:
   if ($?MPI_SET)    source $SOLPSTOP/SETUP/nompi
   if ($?DEBUG_SET)  source $SOLPSTOP/SETUP/nodebug
   if ($?OPENMP_SET) source $SOLPSTOP/SETUP/noopenmp
-  if ($?alt_cpus)   unsetenv SOLPS_OPENMP_MPI_ALT
   exit $make_status

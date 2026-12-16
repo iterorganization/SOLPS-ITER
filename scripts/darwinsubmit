@@ -23,7 +23,8 @@ Available options are:
   -s              specify a standalone B2.5 run
   -m <<PROCS>>    use MPI parallelization with <<PROCS>> processors
   -t <<THREADS>>  use OpenMP parallelization with <<THREADS>> threads
-  -a <<CPUS>>     run B2.5 on OpenMP threads and Eirene on MPI processes, sharing <<CPUS>> CPUs
+                  with -m and -t, B2.5 runs on the threads and Eirene on the processors, in turn
+  -e              with -m and -t, run each Eirene processor on <<THREADS>> threads too (default: 1 thread)
 
 EOF
     exit
@@ -52,6 +53,12 @@ EOF
     set PAR_STRING = `echo $PAR_STRING -m \"mpiexec -np $PROCS\"`
     goto argloop
   endif
+  if ("X${1}X" == "X-eX") then
+    echo Asking for Eirene on MPI processors and OpenMP threads
+    set PAR_STRING = "$PAR_STRING -e"
+    shift
+    goto argloop
+  endif
   if ("X${1}X" == "X-tX") then
     shift
     if (! $?SOLPS_OPENMP) then
@@ -62,13 +69,6 @@ EOF
     echo Asking for OpenMP run with $THREADS threads
     shift
     set PAR_STRING = "$PAR_STRING -t $THREADS"
-    goto argloop
-  endif
-  if ("X${1}X" == "X-aX") then
-    shift
-    echo Asking for B2.5 on OpenMP threads and Eirene on MPI processes, sharing $1 CPUs
-    set PAR_STRING = "$PAR_STRING -a $1"
-    shift
     goto argloop
   endif
 

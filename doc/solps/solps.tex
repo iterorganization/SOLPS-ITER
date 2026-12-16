@@ -709,7 +709,7 @@ Adding both the {\tt \_openmp} and {\tt \_mpi} suffixes, in either order, i.e. {
 with both OpenMP and MPI parallelization options, when relevant, and put the executables in a separate
 {\tt builds/\$\{TOOL\_CHAIN\}.openmp.mpi} directory.
 
-The {\tt \_openmp\_mpi\_alt} suffix builds a coupled {\tt B2.5} with OpenMP and MPI options, linked with the coupled {\tt Eirene} built with MPI only.
+In coupled runs with both, {\tt B2.5} runs on the OpenMP threads and {\tt Eirene} on the MPI processes, in turn on the same CPUs. {\tt Eirene} uses one OpenMP thread per MPI process. With the option {\tt -e} of {\tt b2run}, which sets the environment variable {\tt EIRENE\_NUM\_THREADS}, each MPI process of {\tt Eirene} uses as many threads as {\tt B2.5}.
 
 Adding the {\tt \_debug} suffix at the end of any build target will execute the command
 in debug mode, and put the executables in a separate
@@ -2132,8 +2132,8 @@ for itself by climbing up the tree. You can add options to the {\tt b2run} comma
       the slashes and the quotes are needed] {\tt b2run -m $\backslash$"mpiexec -np 2$\backslash$" b2mn}). If {\tt SOLPS\_MPIRUN} is defined, its value replaces only the launcher executable and the remaining options are preserved. For example, setting {\tt SOLPS\_MPIRUN} to {\tt /usr/bin/mpirun} changes the launcher in this command while retaining {\tt -np 2}.
   \item[-s] Specifies that one wishes to run {\tt B2.5} in standalone mode, i.e. without any coupling to {\tt Eirene}.
   \item[-o "run options"] Allows to launch {\tt b2XX} with additional run options. The options can be grouped together inside quotes or given individually with multiple {\tt -o} instances.
-  \item[-t \#] Requests an OpenMP run using \# threads.
-  \item[-a \#] Runs {\tt B2.5} on \# OpenMP threads and {\tt Eirene} on \# MPI processes, sharing \# CPUs ({\tt *\_openmp\_mpi\_alt} builds, coupled runs only). {\tt -t} or {\tt -m} lowers one of the two.
+  \item[-t \#] Requests an OpenMP run using \# threads. Together with {\tt -m}, in a coupled run {\tt B2.5} runs on the OpenMP threads and {\tt Eirene} on the MPI processes, in turn on the same CPUs: as many CPUs are needed as the larger of the two numbers.
+  \item[-e] With {\tt -m} and {\tt -t}, runs each MPI process of {\tt Eirene} on the number of OpenMP threads given with {\tt -t} too (default: one thread). As many CPUs are then needed as the product of the two numbers.
   \item[-b]\index{b2co}\index{b2fstate} Specifies, when calling the {\tt b2co} program, that only the {\tt b2fstate} file should be produced. To be used when invoking {\tt b2co} while the main code is running.
   \item[-d "debugger\_name"] Allows to run {\tt b2XX} with the named debugger (example: {\tt b2run -d totalview b2mn}). If no debugger name is specified, the debugger defined with the {\tt DBX} environment variable and specified in the {\tt \$\{SOLPSTOP\}/SETUP/setup.csh.\$\{HOST\_NAME\}.\$\{COMPILER\}.local} or {\tt \$\{SOLPSTOP\}\allowbreak/SETUP\allowbreak/setup.csh.\$\{HOST\_NAME\}.\$\{COMPILER\}} files will be used.
   \item[-tgt]\index{tgt} Allows to run a standalone case with tangent AD derivatives.
@@ -22526,6 +22526,7 @@ NO\_SAVE & include/EIRDIAG.H \\
 \_OPENMP & driver/b2mn\_opt.F \\
 \_OPENMP & driver/b2mnastra.F \\
 \_OPENMP & driver/b2mod\_driver.F \\
+\_OPENMP & driver/b2mod\_main.F \\
 \_OPENMP & driver/b2obeq.F \\
 \_OPENMP & driver/b2obfn.F \\
 \_OPENMP & driver/b2oblm.F \\
@@ -22590,6 +22591,7 @@ NO\_SAVE & include/EIRDIAG.H \\
 \_OPENMP & utility/myblas.F \\
 \_OPENMP & utility/my\_out\_us.F \\
 \_OPENMP & utility/sfill.F \\
+\_OPENMP & utility/xertst.F \\
 PAR\_OPT & sources/b2stbc\_phys.F \\
 PAR\_OPT & transport/b2tqna.F \\
 PARAVIEW\_MAJOR\_VERSION & catalyst/cxxAdaptor.cxx \\
@@ -22669,9 +22671,6 @@ USE\_MPI & modules/b2mod\_user\_namelist.F \\
 USE\_MPI & modules/b2mod\_wall.F \\
 USE\_MPI & utility/xertst.F \\
 USE\_OPENMP & driver/b2mod\_driver.F \\
-USE\_OPENMP\_MPI\_ALT & driver/b2mod\_main.F \\
-USE\_OPENMP\_MPI\_ALT & sources/b2mod\_eirene.F \\
-USE\_OPENMP\_MPI\_ALT & utility/xertst.F \\
 USE\_PXFGETENV & b2plot/b2paspwr.F \\
 USE\_PXFGETENV & b2plot/b2plot.F \\
 USE\_PXFGETENV & b2plot/initialize\_plotting.F \\
