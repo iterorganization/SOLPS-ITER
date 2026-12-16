@@ -1465,7 +1465,6 @@ help:
 	@echo "      nox_openmp_debug : compile debug version (OpenMP) (no X main codes)"
 	@echo "     all_nox_mpi_debug : compile debug version (MPI) (all no X codes)"
 	@echo "  nox_openmp_mpi_debug : compile debug version (OpenMP+MPI) (no X main codes)"
-	@echo "                         on MPI ranks, on the same CPUs (b2run -a); also all_, nox_, all_nox_"
 	@echo ""
 	@echo "Parallel build: invoke any of the above targets with 'make -j N <target>'"
 	@echo "to share N compilation jobs across modules (recommended).  The legacy form"
