@@ -709,7 +709,7 @@ Adding both the {\tt \_openmp} and {\tt \_mpi} suffixes, in either order, i.e. {
 with both OpenMP and MPI parallelization options, when relevant, and put the executables in a separate
 {\tt builds/\$\{TOOL\_CHAIN\}.openmp.mpi} directory.
 
-In coupled runs with both, {\tt B2.5} runs on the OpenMP threads and {\tt Eirene} on the MPI processes, in turn on the same CPUs. For this, {\tt b2mn.exe} is also linked with {\tt Eirene} compiled with MPI only, in the subdirectory {\tt eirene\_mpi} of the same build directory. The OpenMP version of {\tt Eirene} is only used with the option {\tt -e} of {\tt b2run}, the number of threads per MPI process.
+In coupled runs with both, {\tt B2.5} runs on the OpenMP threads and {\tt Eirene} on the MPI processes, in turn on the same CPUs. For this, {\tt b2mn.exe} is also linked with {\tt Eirene} compiled with MPI only, as {\tt b2mn\_eirene\_mpi.exe} in the same build directory, and {\tt b2run} chooses it. The OpenMP version of {\tt Eirene} is only used with the option {\tt -e} of {\tt b2run}, the number of threads per MPI process.
 
 Adding the {\tt \_debug} suffix at the end of any build target will execute the command
 in debug mode, and put the executables in a separate

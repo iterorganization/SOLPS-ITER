@@ -76,13 +76,13 @@ EDBOBJ = ${SOLPSTOP}/modules/Eirene/builds/couple_SOLPS-ITER.${HOST_NAME}.${COMP
 ifneq (${DBX},totalview)
 INC = -I ${DBGOBJ} -I ${EDBOBJ}
 endif
-# b2run -m -t without -e: b2mn.exe with the Eirene built with MPI only
+# b2run -m -t without -e: b2mn_eirene_mpi.exe, b2mn.exe with the Eirene built with MPI only
 ifdef SOLPS_EIRENE_MPI
 ifeq (${MNEXE},b2mn)
-MNEXE = eirene_mpi/b2mn
+MNEXE = b2mn_eirene_mpi
 ifneq ($(filter b2mn.prt,${MAKECMDGOALS}),)
-ifeq ($(wildcard ${B2OBJ}/eirene_mpi/b2mn.exe),)
-$(error ${B2OBJ}/eirene_mpi/b2mn.exe is missing, run gmake b25eirene_openmp_mpi in ${SOLPSTOP})
+ifeq ($(wildcard ${B2OBJ}/b2mn_eirene_mpi.exe),)
+$(error ${B2OBJ}/b2mn_eirene_mpi.exe is missing, run gmake b25eirene_openmp_mpi in ${SOLPSTOP})
 endif
 endif
 endif
