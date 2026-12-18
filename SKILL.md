@@ -119,6 +119,15 @@ tcsh -c 'setenv SOLPSTOP_FORCE /path/to/SOLPS-ITER; \
 - Force `SOLPSTOP_FORCE` (and `SOLPS_HOST_NAME_FORCE` / `SOLPS_COMPILER_FORCE`
   if auto-detection is unreliable): `setup.csh` otherwise re-derives them
   from `$PWD`, and a `cd` after the `source` is too late.
+- **Make sure both `HOST_NAME` and `COMPILER` are defined** for any SOLPS
+  work (check with `echo $HOST_NAME $COMPILER`; if needed use
+  `setenv SOLPS_HOST_NAME_FORCE <HOST>` and `source setup.csh <COMPILER>`
+  or `setenv SOLPS_COMPILER_FORCE <COMPILER>`). Never `source setup.csh`
+  without a compiler argument from inside a csh script that was itself
+  called with arguments: `setup.csh` takes the caller's `$1` as `COMPILER`.
+  A wrong or empty `COMPILER` creates stray `scripts/$HOST_NAME.<junk>`
+  directories (e.g. `scripts/ITER./...`) in the installation, and these
+  must not be created.
 - **Check what is already loaded** (`echo $COMPILER $HOST_NAME $SOLPSTOP`)
   before building. The shell you were started from may already carry a
   SOLPS environment for a different compiler.
