@@ -20,6 +20,8 @@ endif
 if (! -s mesh.extra) then
   if (-s ../baserun/mesh.extra) then
     ln -s ../baserun/mesh.extra .
+  else if (-s ../mesh.extra) then
+    ln -s ../mesh.extra .
   else
     set meshxtra=`climb_and_look_for mesh.extra`
     if (-s $meshxtra) then

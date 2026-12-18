@@ -12,9 +12,9 @@ else
 endif
 
 if(-e run.log) then
-  set species=`head -1000000 run.log | grep ^species | head -1`
+  set species=`grep -a '^species' run.log | head -1`
 else
-  set species=`zcat run.log.gz | head -1000000 | grep ^species | head -1`
+  set species=`zcat run.log.gz | grep -a '^species' | head -1`
 endif
 @ c = 3 + $1
 
