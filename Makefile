@@ -336,6 +336,7 @@ endif
         b25_ig b25_all b25_all_mpi b25_all_openmp b25_all_openmp_mpi b25_all_mpi_openmp \
         eirene eirene_mpi eirene_openmp eirene_openmp_mpi \
         eirene_nox eirene_nox_mpi eirene_openmp_nox eirene_nox_openmp_mpi \
+        eirene_couple_mpi eirene_couple_nox_mpi \
         b25eirene b25eirene_mpi b25eirene_openmp b25eirene_openmp_mpi b25eirene_mpi_openmp \
         b25eirene_nox b25eirene_nox_mpi b25eirene_ig b25eirene_all_mpi b25eirene_nox_mpi \
         uinp uinp_openmp uinp_mpi uinp_openmp_mpi uinp_mpi_openmp \
@@ -506,6 +507,16 @@ eirene_nox_openmp_mpi: | ${LIBEIRENE_A_OPENMP_MPI}
 	+cd modules/Eirene/builds/standalone.${TOOLSHORT}.openmp.mpi${EXT_DBG}; ${MAKEA} ${OPT_DBG}; ${MAKEO}; \
 	cp libeirene.a libeirene_nox.a
 
+# Coupled Eirene built with MPI only: for the b2mn.exe of b25eirene*_mpi, and for the b2mn_eirene_mpi.exe of
+# b25eirene*_openmp_mpi (b2run -m -t without -e).
+eirene_couple_mpi:
+	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
+	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEM} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
+
+eirene_couple_nox_mpi:
+	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
+	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEY} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
+
 else
 
 eirene:
@@ -531,6 +542,12 @@ eirene_nox_openmp:
 
 eirene_nox_openmp_mpi:
 	+cd modules/Eirene; ${MAKEE} ${OMP_OPTE} ${MPI_OPTS} ${OPT_NOX}
+
+eirene_couple_mpi:
+	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS}
+
+eirene_couple_nox_mpi:
+	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS} ${OPT_NOX}
 
 endif
 
@@ -677,17 +694,11 @@ endif
 	cd modules/B2.5; ${MAKE}  USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${B25_SERIAL}
 	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${OMP_OPTB}
 
-b25eirene_mpi: ${NCEXECS}
-ifndef NO_CMAKE
-	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
-	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEM} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
-else
-	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS}
-endif
+b25eirene_mpi: ${NCEXECS} eirene_couple_mpi
 	cd modules/B2.5; ${MAKE}  USE_EIRENE=-DB25_EIRENE ${MPI_OPTS} ${B25_SERIAL}
 	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${MPI_OPTS}
 
-b25eirene_openmp_mpi: ${NCEXECS}
+b25eirene_openmp_mpi: ${NCEXECS} eirene_couple_mpi
 ifndef NO_CMAKE
 	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp.mpi${EXT_DBG}
 	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp.mpi${EXT_DBG}; ${MAKEP} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
@@ -709,13 +720,7 @@ endif
 	cd modules/B2.5; ${MAKE}  USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${B25_SERIAL}
 	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} NOPLOT
 
-b25eirene_nox_mpi: ${NCEXECS}
-ifndef NO_CMAKE
-	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
-	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEY} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
-else
-	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS} ${OPT_NOX}
-endif
+b25eirene_nox_mpi: ${NCEXECS} eirene_couple_nox_mpi
 	cd modules/B2.5; ${MAKE}  USE_EIRENE=-DB25_EIRENE ${MPI_OPTS} ${B25_SERIAL}
 	+cd modules/B2.5; ${MAKEO} USE_EIRENE=-DB25_EIRENE ${MPI_OPTS} NOPLOT
 
@@ -737,20 +742,14 @@ endif
 	cd modules/B2.5;     ${MAKE}  USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ${B25_SERIAL}
 	+cd modules/B2.5;    ${MAKEO} USE_EIRENE=-DB25_EIRENE ${OMP_OPTB} ALL
 
-b25eirene_all_mpi: ${NCEXECS}
-ifndef NO_CMAKE
-	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}
-	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.mpi${EXT_DBG}; ${MAKEM} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
-else
-	+cd modules/Eirene; ${MAKEE} USE_B25=-DB25_EIRENE ${MPI_OPTS}
-endif
+b25eirene_all_mpi: ${NCEXECS} eirene_couple_mpi
 ifndef SOLPS4_MISSING
 	cd modules/solps4-5; ${MAKE}  SOLPS_MPI=yes links
 endif
 	cd modules/B2.5;     ${MAKE}  USE_EIRENE=-DB25_EIRENE ${MPI_OPTS} ${B25_SERIAL}
 	+cd modules/B2.5;    ${MAKEO} USE_EIRENE=-DB25_EIRENE ${MPI_OPTS} ALL
 
-b25eirene_all_openmp_mpi: ${NCEXECS}
+b25eirene_all_openmp_mpi: ${NCEXECS} eirene_couple_mpi
 ifndef NO_CMAKE
 	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp.mpi${EXT_DBG}
 	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp.mpi${EXT_DBG}; ${MAKEP} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}
@@ -765,7 +764,7 @@ endif
 
 b25eirene_all_mpi_openmp: b25eirene_all_openmp_mpi
 
-b25eirene_nox_openmp_mpi: ${NCEXECS}
+b25eirene_nox_openmp_mpi: ${NCEXECS} eirene_couple_nox_mpi
 ifndef NO_CMAKE
 	@-mkdir -p modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp.mpi${EXT_DBG}
 	+cd modules/Eirene/builds/couple_SOLPS-ITER.${TOOLSHORT}.openmp.mpi${EXT_DBG}; ${MAKEY} ${OPT_OPENMP} ${CPLOPTS} ${OPT_DBG}; ${MAKEO}

@@ -40,6 +40,11 @@ if ($?SOLPS_OPENMP) then
   set USE_OMP="-t ${OMP_OPTS}"
 endif
 
+if ($?SOLPS_MPI && ! $?SOLPS_OPENMP) then
+  if (! $?SLURM_CPU_BIND) setenv SLURM_CPU_BIND none
+  if (! $?I_MPI_PIN) setenv I_MPI_PIN off
+endif
+
 update_solps_run_status "Using SOLPSTOP = #SOLPSTOP#"
 update_solps_run_status "Started on `hostname` at `date`"
 
