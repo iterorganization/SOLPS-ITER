@@ -22,12 +22,7 @@
        NCFDIR ?= ${NETCDF_FORTRAN_HOME}
     MSCL_ROOT ?= ${MSCL_HOME}
         H5DIR ?= ${HDF5_HOME}
-     GLI_HOME ?= ${GLI_HOME}
-   NCARG_ROOT ?= ${NCARG_ROOT}
        NAGDIR ?= ${LAPACK_DIR}
-   NCARG_ROOT ?= ${NCARG_ROOT}
-  LIBPNG_HOME ?= ${LIBPNG_HOME}
-FREETYPE_HOME ?= ${FREETYPE_HOME}
 
 #
 # Variables for linking
@@ -37,7 +32,9 @@ LD_NETCDF  = -L${NCDIR}/lib -lnetcdf -L${NCFDIR}/lib -lnetcdff
 LD_MSCL    =
 LD_GR      =
 LD_GKS     =
+ifneq ($(wildcard $(SUITESPARSE_HOME)),)
 LD_SSP     = -L${SUITESPARSE_HOME}/lib -lumfpack -lamd -lcolamd -lsuitesparseconfig
+endif
 LD_NCARG   = -L${NCARG_ROOT}/lib -lncarg -lncarg_gks -lncarg_c -lX11 -lXext $(shell pkg-config cairo --libs) -lfontconfig -lz -lXrender -lbz2 -ldl -L${FREETYPE_HOME}/lib -lfreetype -L${LIBPNG_HOME}/lib -lpng
 LD_NAG     = -L${NAGDIR}/lib -llapack -lblas
 LD_SONNET  = -L${SOLPSLIB}/lib -lsonnet -lstdc++

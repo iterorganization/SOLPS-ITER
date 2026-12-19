@@ -47,15 +47,19 @@
     }; done
   }
 
+# All links use relative paths: the links in the current directory point to
+# the case files given on the command line, and the links in ${DGSONNETMASK}
+# point to the copies made there, so that both directories can be moved.
+b=`basename "$1"`
 cp "$1".dgo "$1".str "$1".trg ${DGSONNETMASK}
-ln -sf `pwd`/"$1".str ${DGSONNETMASK}/struct.snn
-ln -sf `pwd`/"$1".trg ${DGSONNETMASK}/targets.snn
-ln -sf `pwd`/"$1".dgo uinput.dg
-ln -sf `pwd`/"$1".trg uinput.trg
-ln -sf `pwd`/"$1".str dg.str
-ln -sf `pwd`/"$1".trg dg.trg
-ln -sf `pwd`/"$1".dgo dg.dgo
-ln -sf `pwd`/"$1".dgo param.dg
+ln -sf "$b".str ${DGSONNETMASK}/struct.snn
+ln -sf "$b".trg ${DGSONNETMASK}/targets.snn
+ln -sf "$1".dgo uinput.dg
+ln -sf "$1".trg uinput.trg
+ln -sf "$1".str dg.str
+ln -sf "$1".trg dg.trg
+ln -sf "$1".dgo dg.dgo
+ln -sf "$1".dgo param.dg
 
 e=`cat $1.trg | grep '# equil' | cut -f3 -d' '`
 
@@ -83,23 +87,16 @@ rm $NAME
 case $e in
   ( ''   ) echo "$1.trg is in old format - no information on the equilibrium there"
            [ -r default.equ ] && { \
-               ln -sf `pwd`/default.equ ${DGSONNETMASK}/equilibr.snn
-               ln -sf `pwd`/default.equ dg.equ
+               cp default.equ ${DGSONNETMASK}
+               ln -sf default.equ ${DGSONNETMASK}/equilibr.snn
+               ln -sf default.equ dg.equ
                     echo '-- the default equilibrium file is used';
            } || echo '*** No default equilibrium file found (!!!)';;
   ( /*   ) [ -e $e ] && f=$e || f=`basename $e`
-           ln -sf $f ${DGSONNETMASK}/equilibr.snn
            cp $f ${DGSONNETMASK}
+           ln -sf `basename $f` ${DGSONNETMASK}/equilibr.snn
            ln -sf $f dg.equ;;
-  ( ../* ) (d=`dirname $e`; f=`basename $e`; cd $d;
-           ln -sf `pwd`/$f ${DGSONNETMASK}/equilibr.snn
-           cp $f ${DGSONNETMASK}
-           ln -sf `pwd`/$f dg.equ);;
-  ( ./*  ) (d=`dirname $e`; f=`basename $e`; cd $d;
-           ln -sf `pwd`/$f ${DGSONNETMASK}/equilibr.snn
-           cp $f ${DGSONNETMASK}
-           ln -sf `pwd`/$f dg.equ);;
-  (   *  ) ln -sf `pwd`/$e ${DGSONNETMASK}/equilibr.snn
-           cp $e ${DGSONNETMASK}
-           ln -sf `pwd`/$e dg.equ;;
+  (   *  ) cp $e ${DGSONNETMASK}
+           ln -sf `basename $e` ${DGSONNETMASK}/equilibr.snn
+           ln -sf $e dg.equ;;
 esac

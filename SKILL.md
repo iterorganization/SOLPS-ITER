@@ -119,6 +119,15 @@ tcsh -c 'setenv SOLPSTOP_FORCE /path/to/SOLPS-ITER; \
 - Force `SOLPSTOP_FORCE` (and `SOLPS_HOST_NAME_FORCE` / `SOLPS_COMPILER_FORCE`
   if auto-detection is unreliable): `setup.csh` otherwise re-derives them
   from `$PWD`, and a `cd` after the `source` is too late.
+- **Make sure both `HOST_NAME` and `COMPILER` are defined** for any SOLPS
+  work (check with `echo $HOST_NAME $COMPILER`; if needed use
+  `setenv SOLPS_HOST_NAME_FORCE <HOST>` and `source setup.csh <COMPILER>`
+  or `setenv SOLPS_COMPILER_FORCE <COMPILER>`). Never `source setup.csh`
+  without a compiler argument from inside a csh script that was itself
+  called with arguments: `setup.csh` takes the caller's `$1` as `COMPILER`.
+  A wrong or empty `COMPILER` creates stray `scripts/$HOST_NAME.<junk>`
+  directories (e.g. `scripts/ITER./...`) in the installation, and these
+  must not be created.
 - **Check what is already loaded** (`echo $COMPILER $HOST_NAME $SOLPSTOP`)
   before building. The shell you were started from may already carry a
   SOLPS environment for a different compiler.
@@ -337,6 +346,28 @@ which rebuilds prerequisites by **timestamp**. Out-of-order timestamps make
 
 Useful `b2run` options: `-s` (B2.5 standalone, no Eirene), `-t N` (OpenMP
 threads), `-m "mpiexec -np N"` (MPI), `-d <debugger>`, `-o "<options>"`.
+Without a debugger name (`b2run -d b2mn`, or `-d` followed by another
+option), `b2run` uses the debugger named in the `DBX` environment
+variable. A debugger name given after `-d` must be a single word: a
+debugger command with options or spaces
+(e.g. `-d "gdb -batch -x cmds.gdb --args"`) breaks `b2run`'s argument
+parsing (`set: Variable name must begin with a letter.`) and nothing runs.
+Put the command in an executable wrapper script and pass its path instead,
+for example for a non-interactive gdb session in a batch job:
+
+```sh
+cat > gdbwrap <<'EOF'
+#!/bin/sh
+exec gdb -q -batch -x /abs/path/cmds.gdb --args "$@"
+EOF
+chmod +x gdbwrap
+b2run -d /abs/path/gdbwrap b2mn >& run.log
+```
+
+The program runs inside `b2mn.exe.dir/`, so give absolute paths for the
+wrapper and the gdb command file. `-d` always uses the debug executables
+(it sources `SETUP/debug` if debug mode is not already on).
+
 Programs run inside `<prog>.exe.dir/`, which the Makefile removes at the
 end once it has moved the known output files out. A leftover
 `<prog>.exe.dir` therefore does not by itself mean failure: it may still be
@@ -364,6 +395,19 @@ considers it out of date, reruns `b2ai`, and silently overwrites it with
 a fresh, flat initial state: the run then restarts from scratch and all
 previous convergence is lost. Check with `b2run -n b2mn` that `b2ai` is
 not going to run.
+
+**Rerunning from the same Eirene state.** At the start of every coupled
+`b2mn` run, `save_initial_files` copies the Eirene restart files
+(`fort.10`–`fort.15`, `fort.44`, `fort.46`) and the `*.nc` files to `*.i`.
+Every run, including a failed one, then rewrites `fort.*` when it ends. To
+repeat a run from exactly the same initial state, for example to reproduce
+a failure or to compare builds (optimised and debug, or different
+compilers), run `recover_initial_files` in the run directory first: it
+copies the `*.i` files (and `tracing/*.i`) back. It uses `cp -i`, so in a
+batch job or any shell without a terminal pipe answers into it
+(`yes | recover_initial_files`), otherwise nothing is restored. A run
+directory copied after a run started from that run's end state, not its
+start state, unless `recover_initial_files` is used.
 
 Run control lives in `b2mn.dat`, e.g. `'b2mndr_ntim'` (number of time
 steps), `'b2mndr_dtim'` (time step), `'b2mndr_elapsed'` / `'b2mndr_cpu'`
