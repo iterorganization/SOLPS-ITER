@@ -145,6 +145,7 @@ sed -i -e "s/bccon14_is(0:1)/bccon14_is/g" b2mod_driver_diff.F90 b2mndt_b.F90 b2
 sed -i -e "/tmp(1:ic2-ic1+1) = b2rr(icf, ic1-1:ic2-1)/d" b2usr_cost_function_b.F90
 sed -i -e "s/b2rr(icf, 1:n1) = tmp(1:ic2-ic1+1)/b2rr(icf, 1:n1) = b2rr(icf, ic1-1:ic2-1)/g" b2usr_cost_function_b.F90
 sed -i -e "/ISIZE1OFDrfb2rrINb2usr_cost_function/d" b2usr_cost_function_b.F90
+sed -i -e "s/REAL8(omp_pos(0:0), r8\/8)/REAL8ARRAY(omp_pos, r8*nromp\/8)/g" b2mod_driver_diff.F90 b2mndt_b.F90
 
 sed -i '/PUBLIC :: alloc_switches_b/d' b2mod_switches_diff.F90
 sed -i '/& check_values_switches_b/d' b2mod_switches_diff.F90
@@ -159,8 +160,6 @@ sed -i '/& dealloc_b2mod_ysmp_sdrv_b/d' b2mod_driver_diff.F90
 sed -i -e 's/\& write_b2us_feedback_b, init_feedback, init_feedback_b, \&/\& init_feedback, \&/g' b2mod_driver_diff.F90
 sed -i -e 's/\& dealloc_feedback, dealloc_feedback_b/\& dealloc_feedback/g' b2mod_driver_diff.F90
 
-sed -i -e 's/alloc_geometry_b, dealloc_geometry_b, read_geometry_b, &/alloc_geometry_b, dealloc_geometry_b, read_geometry_b/g' b2us_geo_diff.F90
-sed -i '/& check_geometry_b/d' b2us_geo_diff.F90
 sed -i -e 's/read_b2fgmtry_b, read_b2fstate_b, write_b2fstate_b, &/read_b2fgmtry_b, read_b2fstate_b/g' b2us_io_diff.F90
 sed -i '/& write_b2fplasma_b/d' b2us_io_diff.F90
 sed -i 's/read_b2mod_par_opt, read_b2mod_par_opt_b/read_b2mod_par_opt/g' b2mod_driver_diff.F90
@@ -257,7 +256,8 @@ sed -i 's/B2XPNE_ST_NODIFF/B2XPNE_ST/g' b2mod_running_average_diff.F90
 sed -i '/EXTERNAL ALLOC_B2MOD_B2_TO_ASTRA/d' b2mod_main_diff.F90
 sed -i '/EXTERNAL DEALLOC_B2MOD_MWTI/d' b2mod_driver_diff.F90
 sed -i 's/sfill/sfill_nodiff/g' b2xpne_st.F
-sed -i 's/call intcell/call intcell_nodiff/g' b2mod_mwti.F90
+sed -i 's/call intcell/call intcell_nodiff/g' b2mod_mwti.F90 b2mod_chord_interp.F90
+sed -i 's/external :: intcell/external :: intcell_nodiff/g' b2mod_chord_interp.F90
 
 sed -i -e 's/DAMAX_NODIFF/damax/g' b2mndt_b.F90 b2mxac_b.F90 b2stcx_b.F90 b2stel_b.F90
 sed -i -e 's/SMIN_NODIFF/smin/g' ./*.F90
@@ -288,6 +288,7 @@ sed -i -e 's/REAL(kind=r8) :: result11/integer :: result11/g' b2us_geo_diff.F90
 sed -i -e 's/REAL(kind=r8) :: result10/integer :: result10/g' b2srdt_b.F90 b2usco_b.F90
 sed -i -e 's/REAL(kind=r8) :: result1/integer :: result1/g' b2us_map_diff.F90 b2usmo_b.F90 b2uspo_b.F90
 sed -i -e 's/mb%cvalongboundary = 0.D0/mb%cvalongboundary = .false./g' b2us_map_diff.F90
+sed -i -e 's/mpgb%cvalongboundary = 0.D0/mpgb%cvalongboundary = .false./g' b2us_geo_diff.F90
 
 sed -i '/INTRINSIC ABS/d' b2mod_feedback_diff.F90 b2srdt_b.F90
 
