@@ -73,6 +73,11 @@ setenv DBX idb
 
 setenv PKG_CONFIG_PATH "${PKG_CONFIG_PATH}:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig:/usr/local/lib/pkgconfig"
 
+# One thread per BLAS call (OpenMP runs of B2.5)
+if (! $?OPENBLAS_NUM_THREADS) setenv OPENBLAS_NUM_THREADS 1
+if (! $?BLIS_NUM_THREADS) setenv BLIS_NUM_THREADS 1
+if (! $?MKL_NUM_THREADS) setenv MKL_NUM_THREADS 1
+
 # Define compilers
 
 setenv CC gcc
