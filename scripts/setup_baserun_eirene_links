@@ -1,5 +1,5 @@
 #! /bin/tcsh -f
-set datapath=`echo $PWD/ | sed -e "s|$SOLPSTOP||" -e 's|[^/]*/|../|g' -e 's|$|modules/Eirene/Database|'`
+set datapath=`echo $PWD/ | sed -e "s|$SOLPSTOP/||" -e 's|[^/]*/|../|g' -e 's|$|modules/Eirene/Database|'`
 if (${COMPILER} == "HP") then
   set filestem="ftn"
 else
@@ -93,6 +93,8 @@ endif
 if (! -s mesh.extra) then
   if (-s ../baserun/mesh.extra) then
     ln -s ../baserun/mesh.extra .
+  else if (-s ../mesh.extra) then
+    ln -s ../mesh.extra .
   else
     set meshxtra=`climb_and_look_for mesh.extra`
     if (-s $meshxtra) then

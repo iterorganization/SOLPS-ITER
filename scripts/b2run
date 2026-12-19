@@ -286,8 +286,12 @@ argloop:
   set CMD=`echo $b2ex" " | sed -e 's: :.prt :g'`
   set B2EX=`echo $b2ex | cut -d ' ' -f 1`
   ${MAKE} $debug B2EX="$B2EX" TIME="$TIME" RUN_OPTIONS="$RUN_OPTIONS" OMP_NUM_THREADS=$OMP_NUM_THREADS -f $RUNS/Makefile $CMD
+  # Save make's exit status before the cleanup below overwrites $status,
+  # so that callers of b2run can detect a failed run.
+  set make_status = $status
   unsetenv STAND_ALONE
   unsetenv B2FSTATE_ONLY
   if ($?MPI_SET)    source $SOLPSTOP/SETUP/nompi
   if ($?DEBUG_SET)  source $SOLPSTOP/SETUP/nodebug
   if ($?OPENMP_SET) source $SOLPSTOP/SETUP/noopenmp
+  exit $make_status

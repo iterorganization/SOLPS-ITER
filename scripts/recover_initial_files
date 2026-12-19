@@ -1,11 +1,12 @@
 #! /usr/bin/env tcsh
 
-foreach i (`ls *.i`)
-set recoverfile=`echo $i:t:r`
-cp -i $i $recoverfile
+set nonomatch
+@ nrecovered = 0
+
+foreach i (*.i tracing/*.i)
+  if ( ! -f "$i" ) continue
+  cp -i "$i" "$i:r"
+  @ nrecovered++
 end
 
-foreach i (`ls tracing/*.i`)
-set recoverfile=`echo $i:r`
-cp -i $i $recoverfile
-end
+if ( $nrecovered == 0 ) echo "No files needed recovering"
