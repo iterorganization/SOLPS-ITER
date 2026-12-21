@@ -1,5 +1,6 @@
 #!/bin/sh
-# bind_mpi_cores <MPI tasks of the job> <CPUs of the job on the node> <program> [<arguments>]
+# bind_mpi_cores <MPI tasks of the job> <CPUs of the job on the node> <CPUs per task of the job>
+#                <OpenMP threads per Eirene process> <program> [<arguments>]
 #
 # Used by b2run in OpenMP+MPI runs inside a Slurm job, started once per MPI process.
 # Eirene divides its work by the measured speed of each MPI process. Without a fixed core,
@@ -7,11 +8,16 @@
 #  - each MPI process runs on a core of its own;
 #  - the OpenMP threads of process 0 (B2.5) are spread over all cores, its main thread
 #    stays on the core of process 0. The other processes sleep while B2.5 runs.
-# Nothing is bound if the job does not have a core for each process.
+# With more than one OpenMP thread per Eirene process (b2run -e):
+#  - each MPI process runs on its own block of cores, one per Eirene thread;
+#  - process 0 uses all cores in B2.5, and the first ones, its own block, in Eirene.
+# Nothing is bound if the job does not have a core for each process and thread.
 
 job_tasks=$1
 job_cpus=$2
-shift 2
+task_cpus=$3
+threads=$4
+shift 4
 
 # Number of this process and of all processes, in the run and on this node
 if [ -n "$OMPI_COMM_WORLD_LOCAL_RANK" ] ; then
@@ -30,18 +36,19 @@ else
 fi
 
 reason=
-for n in "$job_tasks" "$job_cpus" "$rank" "$size" "$node_rank" "$node_size" ; do
+for n in "$job_tasks" "$job_cpus" "$task_cpus" "$threads" "$rank" "$size" "$node_rank" "$node_size" ; do
   case "$n" in
     ''|*[!0-9]*) reason="number of processes or CPUs unknown" ;;
   esac
 done
-if [ -z "$reason" ] && [ `expr 2 \* $size` -le $job_tasks ] ; then
+if [ -z "$reason" ] && [ `expr 2 \* $size` -le $job_tasks ] &&
+   [ `expr 2 \* $size \* $threads` -le `expr $job_tasks \* $task_cpus` ] ; then
   reason="the job has $job_tasks tasks, other runs may use the same cores"
 fi
 
 if [ -z "$reason" ] ; then
   # Allowed cores, one per line with all their CPUs; first line: 1 if the job is confined to its CPUs
-  cores=`( grep Cpus_allowed_list: /proc/self/status ; lscpu -p=CPU,CORE ) 2>/dev/null | awk -v job_cpus=$job_cpus '
+  cores=`( grep Cpus_allowed_list: /proc/self/status ; lscpu -p=CPU,CORE,NODE ) 2>/dev/null | awk -v job_cpus=$job_cpus -v threads=$threads '
     /^Cpus_allowed_list:/ {
       n = split($2, part, ",")
       for (i = 1; i <= n; i++) {
@@ -57,17 +64,25 @@ if [ -z "$reason" ] ; then
       if (! (id[1] in allowed)) next
       used++
       if (id[2] in list) list[id[2]] = list[id[2]] "," id[1]
-      else { list[id[2]] = id[1] ; order[++ncore] = id[2] }
+      else {
+        list[id[2]] = id[1] ; order[++ncore] = id[2]
+        # With blocks of cores, those of the same NUMA node one after the other
+        numa = (threads > 1) ? id[3] : 0
+        if (! (numa in group)) group[numa] = ++ngroup
+        core_group[ncore] = group[numa]
+      }
     }
     END {
       print (used < all_cpus || job_cpus == all_cpus || job_cpus == all_cores) ? 1 : 0
-      for (i = 1; i <= ncore; i++) print list[order[i]]
+      for (k = 1; k <= ngroup; k++)
+        for (i = 1; i <= ncore; i++) if (core_group[i] == k) print list[order[i]]
     }'`
   confined=`echo "$cores" | sed -n 1p`
   cores=`echo "$cores" | sed 1d`
   ncores=`echo "$cores" | grep -c '[0-9]'`
-  if [ $ncores -lt $node_size ] ; then
+  if [ $ncores -lt `expr $node_size \* $threads` ] ; then
     reason="$ncores cores for $node_size processes"
+    [ $threads -gt 1 ] && reason="$reason with $threads threads each"
   elif [ "$confined" != 1 ] ; then
     reason="other jobs may use the same cores"
   elif ! taskset -c `echo "$cores" | sed -n 1p` true >/dev/null 2>&1 ; then
@@ -78,6 +93,22 @@ fi
 if [ -n "$reason" ] ; then
   [ "${rank:-0}" = 0 ] && echo "MPI processes not bound to cores: $reason"
   exec "$@"
+fi
+
+if [ $threads -gt 1 ] ; then
+  [ $rank = 0 ] && echo "MPI processes bound to $threads cores each, one per Eirene thread"
+  if [ $rank != 0 ] ; then
+    first=`expr $node_rank \* $threads + 1`
+    cores=`echo "$cores" | sed -n "$first,$(expr $first + $threads - 1)p"`
+  fi
+  # One place per core. With close, the threads take the places in order from the first one:
+  # the Eirene threads of process 0 stay on its own block
+  OMP_PLACES=`echo "$cores" | sed 's/.*/{&}/' | tr '\n' ',' | sed 's/,$//'`
+  OMP_PROC_BIND=close
+  export OMP_PLACES OMP_PROC_BIND
+  unset KMP_AFFINITY
+  [ $rank = 0 ] && exec "$@"
+  exec taskset -c `echo "$cores" | tr '\n' ',' | sed 's/,$//'` "$@"
 fi
 
 if [ $rank = 0 ] ; then

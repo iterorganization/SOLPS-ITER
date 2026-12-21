@@ -313,13 +313,25 @@ argloop:
     if (! $?I_MPI_PIN) setenv I_MPI_PIN off
     if (! $?OMPI_MCA_hwloc_base_binding_policy) setenv OMPI_MCA_hwloc_base_binding_policy none
     if (! $?PRTE_MCA_hwloc_default_binding_policy) setenv PRTE_MCA_hwloc_default_binding_policy none
-    # In a Slurm job, with Eirene built with MPI only: each MPI process on a core of its own
-    if ($?SLURM_JOB_ID && ! $?eirene_threads && ! $?SOLPS_DEBUG) then
+    # In a Slurm job: each MPI process on a core of its own, with -e on one core per Eirene thread
+    if ($?SLURM_JOB_ID && ! $?SOLPS_DEBUG) then
       set job_tasks=0
       set job_cpus=0
-      if ($?SLURM_NTASKS) set job_tasks=$SLURM_NTASKS
-      if ($?SLURM_CPUS_ON_NODE) set job_cpus=$SLURM_CPUS_ON_NODE
-      set TIME="$TIME $SOLPSTOP/scripts/bind_mpi_cores $job_tasks $job_cpus"
+      set task_cpus=1
+      set proc_threads=1
+      if ($?SLURM_NTASKS) then
+        set job_tasks=$SLURM_NTASKS
+      endif
+      if ($?SLURM_CPUS_ON_NODE) then
+        set job_cpus=$SLURM_CPUS_ON_NODE
+      endif
+      if ($?SLURM_CPUS_PER_TASK) then
+        set task_cpus=$SLURM_CPUS_PER_TASK
+      endif
+      if ($?eirene_threads) then
+        set proc_threads=$eirene_threads
+      endif
+      set TIME="$TIME $SOLPSTOP/scripts/bind_mpi_cores $job_tasks $job_cpus $task_cpus $proc_threads"
     endif
   endif
   if ("X${b2ex}X" == "XX") then
