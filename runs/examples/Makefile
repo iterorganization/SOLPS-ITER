@@ -4,7 +4,7 @@
 EXTERNALDATA ?= https://zenodo.org/records/25391754
 
 HASHES := $(wildcard *.md5)
-ASSETS = $(HASHES:%.md5=%)
+ASSETS = $(HASHES:%.tar.gz.md5=%)
 
 # The shell in which to execute make rules.
 SHELL = /bin/sh
@@ -13,17 +13,23 @@ all : $(ASSETS)
 
 % :
 	@echo $*
+	@test -f $*.tar.gz.md5 || { echo "No checksum file $*.tar.gz.md5: unknown example '$*'"; exit 1; }
 	@rm -f $*.tar.gz
 	wget ${EXTERNALDATA}/files/$*.tar.gz
+	@echo "$$(cat $*.tar.gz.md5)  $*.tar.gz" | md5sum --check - \
+	  || { echo "Checksum mismatch for $*.tar.gz (Zenodo record vs. stored .md5): download removed"; \
+	       rm -f $*.tar.gz; exit 1; }
 	mkdir $*.tmp ; tar -xhmzf $*.tar.gz -C $*.tmp
 	[ `echo $*.tmp/* | wc -w` == 1 ] && (mv $*.tmp/$* . ; rm -Rf $*.tmp) || (mv $*.tmp $*)
 
+# Remove the downloaded archives, keeping the unpacked examples
 clean:
-	rm -f $(ASSETS)
+	rm -f $(ASSETS:%=%.tar.gz)
 
-# Do not use unless really necessary
+# Do not use unless really necessary: also removes the unpacked example
+# directories, including any runs made inside them
 realclean: clean
-	rm -rf $(ASSETDIR)
+	rm -rf $(ASSETS) $(ASSETS:%=%.tmp)
 
 publish:
 	if test -d "$(dir)"; then \
@@ -39,13 +45,15 @@ publish:
 		echo "Missing argument dir=yourdir" ;\
 	fi
 
-check : $(ASSETS)
-	@for asset in $(ASSETS) ; \
-	do hash=$$(cat $${asset}.md5); \
-	   echo "$${hash} $${asset}" | md5sum --check \
-	   || (echo "Removing $$(readlink $${asset})"; \
-	       rm -f $$(readlink $${asset});); \
-	done
+# Verify the downloaded archives still present; remove any that do not match
+check :
+	@status=0; \
+	for asset in $(ASSETS) ; \
+	do test -f $${asset}.tar.gz || continue; \
+	   echo "$$(cat $${asset}.tar.gz.md5)  $${asset}.tar.gz" | md5sum --check - \
+	   || { echo "Removing $${asset}.tar.gz"; rm -f $${asset}.tar.gz; status=1; }; \
+	done; \
+	exit $${status}
 
 # The following target is for Makefile debugging
 # Example: make query-ASSETS
@@ -56,19 +64,19 @@ help :
 	@echo
 	@echo "The following tutorials are available:"
 	@echo
-	@for f in $(ASSETS:%.tar.gz=%) ; do \
+	@for f in $(ASSETS) ; do \
 		echo "    make $${f}"; \
 	done
 	@echo
 	@echo "You can also: "
 	@echo
-	@echo "    make clean"
+	@echo "    make clean     # remove downloaded archives"
 	@echo "    make publish dir=yourdir # on ITER cluster"
-	@echo "    make check # to checksum tutorial archives"
+	@echo "    make check     # re-verify downloaded archives"
 	@echo
 	@echo "or simply"
 	@echo
 	@echo "    make"
 	@echo
-	@echo "that will just fetch tutorials in tar.gz files."
+	@echo "that will fetch, verify and unpack all tutorials."
 
