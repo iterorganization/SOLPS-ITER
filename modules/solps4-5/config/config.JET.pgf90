@@ -1,9 +1,5 @@
 CPP = /lib/cpp -C -traditional
 
-ifndef SOLPS_DEBUG
-FCOPTS = -O2
-endif
-
 DBLOPTION = -r8
 
 LDOPTS = -tp px # "-tp px" to fix a compiler bug at JET

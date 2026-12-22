@@ -16,7 +16,7 @@ COMPILE  = ${FC} -c ${FFLAGS}
 
 MOD      = mod
 LDLIBS   = ${LD_MSCL} ${LD_NAG}
-LDEXTRA  =
+LDEXTRA ?=
 
 #!!!Local Variables:
 #!!! mode: Makefile

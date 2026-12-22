@@ -28,6 +28,9 @@ if (! $?DEVICE) then
   setenv DEVICE upgrade
 endif
 
+# MKL: keep MKLROOT from the intel toolchain modules if set
+if (! $?MKLROOT) setenv MKLROOT /mpcdf/soft/SLE_15/packages/x86_64/intel_oneapi/2023.1/mkl/2023.1.0
+
 # Compiler
 setenv FC ifort
 setenv MPI_FC mpiifort
