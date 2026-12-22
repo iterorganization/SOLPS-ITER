@@ -22,7 +22,7 @@ $(error First use of config.ENEA.pgf90. Provide paths to libraries first.)
 # Add -DLEGACYCOMP to SOLPS_CPP
 #
 
-       NCDIR ?=
+       NCDIR ?= /afs/efda-itm.eu/project/switm/netcdf/amd64_pgi
    MSCL_ROOT ?=
        H5DIR ?=
      GR_ROOT ?=
@@ -36,7 +36,7 @@ $(error First use of config.ENEA.pgf90. Provide paths to libraries first.)
 # Variables for linking
 #
 
-LD_NETCDF  = -L${NCDIR}/lib -lnetcdff
+LD_NETCDF  = -L${NCDIR}/lib -lnetcdff -lnetcdf
 LD_MSCL    = -L${MSCL_ROOT}/lib -lmscl
 ifdef GR_ROOT
 LD_GR      = -L${GR_ROOT}/lib -lgr

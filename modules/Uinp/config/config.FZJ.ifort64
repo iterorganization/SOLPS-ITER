@@ -7,10 +7,6 @@ ifdef SOLPS_MPI
  endif
 endif
 
-ifdef SOLPS_DEBUG
-FFLAGS  += -g -C -traceback -debug all -check all
-endif
-
 CPP      = /lib/cpp -C -traditional -ffreestanding
 
 #!!!Local Variables:
