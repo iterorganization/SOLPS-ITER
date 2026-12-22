@@ -9,9 +9,7 @@ ifdef SOLPS_MPI
 FC       = ${MPI_FC}
 endif
 
-ifdef SOLPS_DEBUG
-FFLAGS   = -g -ffpe-trap=denormal -ffpe-trap=invalid -ffpe-trap=zero -ftrapv -fsignaling-nans
-else
+ifndef SOLPS_DEBUG
 FFLAGS   = -O
 endif
 

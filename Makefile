@@ -224,8 +224,14 @@ OPT_MPI += -DOPEN_MPI=${OPEN_MPI}
 endif
 endif
 CMAKE_STEM = cmake ../../src -DEIRENE_INTERFACE=SOLPS-ITER -DEIRENE_USER-ROUTINES=iter ${DEFLIBS} ${DEFOPTS} ${DEFMAKES}
-MAKEC = FC=${FC} ${CMAKE_STEM} ${DEGLIBS}
-MAKEM = FC="${MPI_FC}" ${CMAKE_STEM} ${DEGLIBS} -DMPI=ON -DMPI_VERSION=${MPI_VERSION}
+# CMake reads FC only when it first configures a build folder: pass the compiler
+# explicitly too, so that a changed compiler (e.g. after a toolchain change) makes
+# CMake discard the stale cache. Compiler arguments are passed in CMake list form.
+cmake_empty :=
+cmake_space := ${cmake_empty} ${cmake_empty}
+cmake_fc = FC="$(strip $(1))" ${2} -DCMAKE_Fortran_COMPILER="$(subst ${cmake_space},;,$(strip $(1)))"
+MAKEC = $(call cmake_fc,${FC},${CMAKE_STEM}) ${DEGLIBS}
+MAKEM = $(call cmake_fc,${MPI_FC},${CMAKE_STEM}) ${DEGLIBS} -DMPI=ON -DMPI_VERSION=${MPI_VERSION}
 ifdef OPEN_MPI
 MAKEM += -DOPEN_MPI=${OPEN_MPI}
 endif
@@ -235,8 +241,8 @@ MAKEN = ${MAKEC} -DMPI=OFF -DOPENMP=ON
 MAKEP = ${MAKEM} -DOPENMP=ON
 else
 ifneq ($(shell command -v ifort 2>/dev/null),)
-MAKEN = FC=ifort ${CMAKE_STEM} ${DEGLIBS} -DMPI=OFF -DOPENMP=ON
-MAKEP = FC=ifort ${CMAKE_STEM} ${DEGLIBS} -DMPI=ON -DMPI_VERSION=${MPI_VERSION} -DOPENMP=ON
+MAKEN = $(call cmake_fc,ifort,${CMAKE_STEM}) ${DEGLIBS} -DMPI=OFF -DOPENMP=ON
+MAKEP = $(call cmake_fc,ifort,${CMAKE_STEM}) ${DEGLIBS} -DMPI=ON -DMPI_VERSION=${MPI_VERSION} -DOPENMP=ON
 else
 MAKEN = ${MAKEC} -DMPI=OFF -DOPENMP=ON
 MAKEP = ${MAKEM} -DOPENMP=ON

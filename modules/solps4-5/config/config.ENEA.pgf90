@@ -2,8 +2,6 @@ CPP = /lib/cpp -C -traditional
 
 ifdef SOLPS_DEBUG
 FCOPTS = -C
-else
-FCOPTS = -O
 endif
 
 DBLOPTION =
