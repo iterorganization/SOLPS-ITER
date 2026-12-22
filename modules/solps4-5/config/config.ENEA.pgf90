@@ -1,9 +1,8 @@
 CPP = /lib/cpp -C -traditional
 
+# Optimisation flags are set in config.common.pgf90
 ifdef SOLPS_DEBUG
 FCOPTS = -C
-else
-FCOPTS = -O
 endif
 
 DBLOPTION =

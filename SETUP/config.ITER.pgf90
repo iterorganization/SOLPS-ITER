@@ -33,7 +33,7 @@ MDSPLUS_DIR   ?=
 # Variables for linking, using pkg-config
 #
 
-LD_NETCDF      = $(shell nf-config --flibs)
+LD_NETCDF      = $(shell pkg-config netcdf-fortran --libs --keep-system-libs)
 LD_GR          = -L${GR_ROOT}/lib -lgr
 LD_GKS         = -L${GKSDIR}/lib -lGKS -lgfortran -lX11 -lXt
 ifdef NCARG_ROOT

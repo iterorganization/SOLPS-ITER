@@ -22,26 +22,32 @@ physics model.
 
 # Fetching External Data Examples
 
-Large file examples are available by typing in the `runs/examples`:
+Each `*.tar.gz.md5` file in this directory stands for one example stored in
+the Zenodo record named by `EXTERNALDATA` in the `Makefile`. In `runs/examples`:
 
-        make help
-        make
+        make help                       # list the available examples
+        make <example>                  # fetch, verify and unpack one example
+        make                            # fetch, verify and unpack all of them
 
-or
-
-        make -C ${SOLPSWORK} fetch	
-
-and then extract `*.tar.gz` linked examples that appear nearby
-`*.tar.gz.md5` files by:
-
-        tar xvzf of_example_available.tar.gz
-
-We recommend to use `make help` and prepare the example with command such as:
+for instance:
 
         make tutorial-DivGeo_ITER_baseline_scenario
-        
-This will fetch the corresponding case from the Zenodo record as a `*.tar.gz` file
-and decompress it in a directory with the name of the example within $SOLPSTOP/runs/examples.
+
+This downloads `<example>.tar.gz` from the Zenodo record, checks it against
+the stored `<example>.tar.gz.md5` hash and unpacks it in a directory named
+`<example>`. If the hashes differ, the download is deleted and nothing is
+unpacked: the Zenodo record and the stored `.md5` file disagree, and one of
+them must be corrected before the example can be fetched. Names without a
+`.md5` file are refused. An example whose directory already exists is not
+fetched again.
+
+Other targets:
+
+        make check                      # re-verify downloaded *.tar.gz files,
+                                        # deleting any that do not match
+        make clean                      # delete downloaded *.tar.gz files only
+        make realclean                  # also delete the unpacked example
+                                        # directories, with any runs made in them
 
 # Preparing examples in ITER cluster to be downloaded by other users
 

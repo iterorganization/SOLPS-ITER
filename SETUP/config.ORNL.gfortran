@@ -33,12 +33,16 @@ endif
 
 LD_NETCDF ?= -L${NETCDF_F_ROOT}/lib -lnetcdff -L${NETCDF_C_ROOT}/lib -lnetcdf
 
-ifneq ($(wildcard $(MKLROOT)),)
-  $(info ORNL config: PARDISO enabled using MKLROOT=${MKLROOT})
-  MKL_LIB_DIR ?= ${MKLROOT}/lib
+# MKL libraries: lib (oneAPI 2024+), lib/intel64 (classic MKL, oneAPI <= 2023),
+# lib/x86_64-linux-gnu (Debian/Ubuntu packages)
+ifneq ($(MKLROOT),)
+  MKL_LIB_DIR ?= $(patsubst %/,%,$(dir $(firstword $(wildcard $(addprefix $(MKLROOT)/,$(addsuffix /libmkl_core.so,lib lib/intel64 lib/x86_64-linux-gnu))))))
+endif
+ifneq ($(wildcard $(MKL_LIB_DIR)/libmkl_core.so),)
+  $(info ORNL config: PARDISO enabled using MKL_LIB_DIR=${MKL_LIB_DIR})
   LD_NAG      = -L${MKL_LIB_DIR} -lmkl_gf_lp64 -lmkl_sequential -lmkl_core -lpthread -lm -ldl
 else
-  $(info ORNL config: PARDISO disabled; MKLROOT is not set or does not exist)
+  $(info ORNL config: PARDISO disabled; no libmkl_core.so found under MKLROOT=${MKLROOT})
   LD_NAG      = -L${NAGDIR} -l${LAPACK_LIB} -L${BLAS_DIR} -l${BLAS_LIB}
 endif
 LD_MSCL    = -L${MSCL_ROOT} -lmscl

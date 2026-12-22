@@ -11,7 +11,6 @@ FC = pgf90
 ifdef SOLPS_DEBUG
 FCOPTS += -g
 else
-FCOPTS = -O2
 FCOPTS = -fast
 endif
 

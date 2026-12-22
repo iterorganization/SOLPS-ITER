@@ -124,23 +124,25 @@ switch ("$ORNL_SYSTEM")
     if (! $?MKLROOT) then
       if (-d /opt/intel/oneapi/mkl/latest) then
         setenv MKLROOT /opt/intel/oneapi/mkl/latest
-        setenv MKL_LIB_DIR ${MKLROOT}/lib
-      else if (-e /usr/lib/x86_64-linux-gnu/libmkl_rt.so) then
+      else if (-e /usr/lib/x86_64-linux-gnu/libmkl_core.so) then
         setenv MKLROOT /usr
-        setenv MKL_LIB_DIR /usr/lib/x86_64-linux-gnu
       endif
-    else
+    endif
+    # MKL libraries: lib (oneAPI 2024+), lib/intel64 (classic MKL, oneAPI <= 2023),
+    # lib/x86_64-linux-gnu (Debian/Ubuntu packages)
+    if ($?MKLROOT) then
       if (! $?MKL_LIB_DIR) then
-        if (-e ${MKLROOT}/lib/libmkl_rt.so) then
-          setenv MKL_LIB_DIR ${MKLROOT}/lib
-        else if (-e ${MKLROOT}/lib/x86_64-linux-gnu/libmkl_rt.so) then
-          setenv MKL_LIB_DIR ${MKLROOT}/lib/x86_64-linux-gnu
-        endif
+        foreach mkl_sub (lib lib/intel64 lib/x86_64-linux-gnu)
+          if (! $?MKL_LIB_DIR) then
+            if (-e ${MKLROOT}/${mkl_sub}/libmkl_core.so) setenv MKL_LIB_DIR ${MKLROOT}/${mkl_sub}
+          endif
+        end
+        unset mkl_sub
       endif
     endif
 
     if ( $?MKL_LIB_DIR ) then
-      if ( -e ${MKL_LIB_DIR}/libmkl_rt.so ) then
+      if ( -e ${MKL_LIB_DIR}/libmkl_core.so ) then
         echo "ORNL setup: PARDISO enabled using MKLROOT=${MKLROOT}, MKL_LIB_DIR=${MKL_LIB_DIR}"
         setenv MKL_NUM_THREADS 1
         setenv MKL_THREADING_LAYER SEQUENTIAL
@@ -150,7 +152,7 @@ switch ("$ORNL_SYSTEM")
           setenv LD_LIBRARY_PATH "${MKL_LIB_DIR}"
         endif
       else
-        echo "ORNL setup: PARDISO disabled; ${MKL_LIB_DIR}/libmkl_rt.so was not found"
+        echo "ORNL setup: PARDISO disabled; ${MKL_LIB_DIR}/libmkl_core.so was not found"
       endif
     else
       echo "ORNL setup: PARDISO disabled; MKL library directory was not found"

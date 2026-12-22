@@ -457,9 +457,14 @@ cases are on Zenodo (community `solps`), referenced by `*.tar.gz.md5` files.
 ```sh
 cd $SOLPSTOP/runs/examples      # or $SOLPSWORK if set up for it
 make help                       # lists fetchable examples
-make <example>                  # downloads <example>.tar.gz and unpacks it
-make check                      # verify checksums
+make <example>                  # downloads <example>.tar.gz, checks its MD5 sum, unpacks it
+make check                      # re-verify downloaded *.tar.gz, deleting mismatches
+make clean                      # delete downloaded *.tar.gz (realclean: also the example dirs)
 ```
+
+A download whose MD5 sum differs from the stored `<example>.tar.gz.md5` is
+deleted and not unpacked: the Zenodo record and the `.md5` file disagree.
+Report it; do not edit the `.md5` file to match the download.
 
 Then in the case: `correct_baserun_timestamps`, set up database links
 (`setup_baserun_eirene_links` / `_json_links`), `touch b2fstati`, run. The
