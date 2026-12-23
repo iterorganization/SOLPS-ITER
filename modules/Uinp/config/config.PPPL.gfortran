@@ -9,7 +9,6 @@ ifdef SOLPS_MPI
 FC       = ${MPI_FC}
 endif
 
-# Debug flags and -fsignaling-nans are added by config.common.gfortran
 ifndef SOLPS_DEBUG
 FFLAGS   = -O
 endif
