@@ -19,10 +19,11 @@ module load MATLAB/2023b-r1
 module load Java/11.0.27
 module load CMake/3.22.1-GCCcore-10.3.0
 
-# Debugger env var
+# Set environment variables
+
+# Debugger (set environment variable DBX)
 setenv DBX ddt
 
-# Set environment variables
 # Compiler
 setenv FC gfortran
 
