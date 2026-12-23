@@ -488,7 +488,7 @@ has step-by-step tutorials.
 ### Tests / CI
 
 `scripts/SOLPS-ITER_CI_test`, `_CI_GNU_test`, `_debug_CI_test`,
-`_MPI_CI_test`, `_OpenMP_CI_test`: build and run reference examples, then
+`_MPI_CI_test`, `_OpenMP_CI_test`, `_OpenMP_MPI_CI_test`: build and run reference examples, then
 compare with `modules/B2.5/src/test/run_checks*.sh`. Most of their run
 time goes into compiling the code builds they need; the test cases
 themselves take a few minutes at most. Because they compile and need a fair

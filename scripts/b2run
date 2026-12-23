@@ -66,6 +66,10 @@ argloop:
     echo ' -o <options>: any additional run options'
     echo ' -s: request a B2.5 stand-alone run. No Eirene input file required then.'
     echo ' -t <number-of-threads> : request an OpenMP run with <number-of-threads> threads'
+    echo '     With -m and -t, B2.5 runs on the threads and Eirene on the MPI processes, in turn on the same CPUs.'
+    echo ' -e <number-of-threads> : with -m and -t, number of OpenMP threads of each Eirene MPI process'
+    echo '     Example: -m "mpiexec -np 2" -t 8 -e 4 runs B2.5 on 8 threads and Eirene on 2 MPI processes with 4 threads each,'
+    echo '     in turn on the same 8 CPUs. Without -e, Eirene runs with MPI only (built without OpenMP).'
     echo ' -tgt: request a B2.5 run with tangent differentiated executable'
     echo ' -adj: request a B2.5 run with adjoint differentiated executable'
     echo ' -opt_tgt: request a B2.5 parameter optimization with tangent differentiated executable'
@@ -228,6 +232,12 @@ argloop:
     endif
     goto argloop
   endif
+  if ("X${1}X" == "X-eX") then
+    shift
+    set eirene_threads="$1"
+    shift
+    goto argloop
+  endif
   if ("X${1}X" == "X-tX") then
     shift
     if (! $?SOLPS_OPENMP) then
@@ -275,6 +285,55 @@ argloop:
     shift
     goto argloop
   endif
+  if ($?eirene_threads) then
+    if (! $?SOLPS_OPENMP || ! $?SOLPS_MPI) then
+      echo 'ERROR: -e needs both -m and -t.'
+      exit 1
+    endif
+    if (`printf '%s\n' "$eirene_threads" | grep -c '^[1-9][0-9]*$'` == 0) then
+      echo "ERROR: -e requires a positive number of threads, not $eirene_threads."
+      exit 1
+    endif
+    setenv EIRENE_NUM_THREADS "$eirene_threads"
+  endif
+  # OpenMP with MPI: B2.5 on the threads of MPI rank 0, Eirene on all MPI ranks, in turn on the same CPUs
+  if ($?SOLPS_OPENMP && $?SOLPS_MPI && ! $?STAND_ALONE) then
+    # Eirene built with MPI only, with -e the one built with OpenMP and MPI
+    if ($?eirene_threads) then
+      unsetenv SOLPS_EIRENE_MPI
+    else
+      setenv SOLPS_EIRENE_MPI yes
+    endif
+    # Threads of B2.5 sleep (after a short spin) while Eirene runs
+    if ($?OMP_WAIT_POLICY) unsetenv OMP_WAIT_POLICY
+    # No binding of the MPI processes: the threads of rank 0 run on the CPUs of the other ranks
+    # (nor by Intel OpenMP, with compact all processes would share the first CPU)
+    setenv KMP_AFFINITY noverbose,none
+    if (! $?SLURM_CPU_BIND) setenv SLURM_CPU_BIND none
+    if (! $?I_MPI_PIN) setenv I_MPI_PIN off
+    if (! $?OMPI_MCA_hwloc_base_binding_policy) setenv OMPI_MCA_hwloc_base_binding_policy none
+    if (! $?PRTE_MCA_hwloc_default_binding_policy) setenv PRTE_MCA_hwloc_default_binding_policy none
+    # In a Slurm job: each MPI process on a core of its own, with -e on one core per Eirene thread
+    if ($?SLURM_JOB_ID && ! $?SOLPS_DEBUG) then
+      set job_tasks=0
+      set job_cpus=0
+      set task_cpus=1
+      set proc_threads=1
+      if ($?SLURM_NTASKS) then
+        set job_tasks=$SLURM_NTASKS
+      endif
+      if ($?SLURM_CPUS_ON_NODE) then
+        set job_cpus=$SLURM_CPUS_ON_NODE
+      endif
+      if ($?SLURM_CPUS_PER_TASK) then
+        set task_cpus=$SLURM_CPUS_PER_TASK
+      endif
+      if ($?eirene_threads) then
+        set proc_threads=$eirene_threads
+      endif
+      set TIME="$TIME $SOLPSTOP/scripts/bind_mpi_cores $job_tasks $job_cpus $task_cpus $proc_threads"
+    endif
+  endif
   if ("X${b2ex}X" == "XX") then
     if ("X${argv}X" == "XX") then
       set b2ex="b2mn"
@@ -291,6 +350,7 @@ argloop:
   set make_status = $status
   unsetenv STAND_ALONE
   unsetenv B2FSTATE_ONLY
+  unsetenv SOLPS_EIRENE_MPI
   if ($?MPI_SET)    source $SOLPSTOP/SETUP/nompi
   if ($?DEBUG_SET)  source $SOLPSTOP/SETUP/nodebug
   if ($?OPENMP_SET) source $SOLPSTOP/SETUP/noopenmp
